@@ -21,6 +21,11 @@
           "parking_minutes": "Time to park (minutes)",
           "walking_minutes": "Walk to the platform (minutes)",
           "boarding_minutes": "Boarding buffer (minutes)",
+          "arrive_by": "Arrive at final destination by (optional)",
+          "final_leg_minutes": "Travel after the train, fixed or fallback (minutes)",
+          "final_leg_sensor": "Travel after the train, sensor in minutes (optional)",
+          "commute_days": "Days for commute reminders",
+          "workday_sensor": "Only remind when this Workday sensor is on (optional)",
           "service_start": "Service hours start (HH:MM) — no polling before this",
           "service_end": "Service hours end (HH:MM) — overnight window supported"
         }
@@ -47,6 +52,11 @@
           "parking_minutes": "Time to park (minutes)",
           "walking_minutes": "Walk to the platform (minutes)",
           "boarding_minutes": "Boarding buffer (minutes)",
+          "arrive_by": "Arrive at final destination by (optional)",
+          "final_leg_minutes": "Travel after the train, fixed or fallback (minutes)",
+          "final_leg_sensor": "Travel after the train, sensor in minutes (optional)",
+          "commute_days": "Days for commute reminders",
+          "workday_sensor": "Only remind when this Workday sensor is on (optional)",
           "service_start": "Service hours start (HH:MM)",
           "service_end": "Service hours end (HH:MM)"
         }

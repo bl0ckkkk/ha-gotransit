@@ -85,6 +85,8 @@ class _GoTransitBase(DataUpdateCoordinator):
         self.commute_end = commute_end
         self._session = async_get_clientsession(hass)
         self.last_successful_request: str | None = None
+        self.failed_requests = 0
+        self.poll_failed = False
         # Backoff state
         self._base_interval = update_interval
         self._consecutive_failures = 0
@@ -97,6 +99,8 @@ class _GoTransitBase(DataUpdateCoordinator):
     async def _get(self, path: str, params: dict | None = None) -> Any:
         try:
             data = await _api_get(self._session, self.api_key, path, params)
+            if isinstance(data, dict) and str((data.get("Metadata") or {}).get("ErrorCode", 200)) != "200":
+                raise UpdateFailed("GO API reported a request error")
             self._note_success()
             return data
         except UpdateFailed:
@@ -110,11 +114,13 @@ class _GoTransitBase(DataUpdateCoordinator):
             self.update_interval = self._base_interval
 
     def _note_failure(self) -> None:
+        self.failed_requests += 1
+        self.poll_failed = True
         self._consecutive_failures += 1
         if self._consecutive_failures >= BACKOFF_THRESHOLD:
             backed_off = min(
                 self._base_interval.total_seconds()
-                * (BACKOFF_MULTIPLIER ** (self._consecutive_failures - BACKOFF_THRESHOLD + 1)),
+                * (BACKOFF_MULTIPLIER ** min(16, self._consecutive_failures - BACKOFF_THRESHOLD + 1)),
                 BACKOFF_MAX_INTERVAL,
             )
             self.update_interval = timedelta(seconds=backed_off)
@@ -145,6 +151,7 @@ class DepartureCoordinator(_GoTransitBase):
         self.pause_outside_service = True
 
     async def _async_update_data(self) -> dict:
+        self.poll_failed = False
         now = dt_util.now()
         # Skip the fetch overnight when no trains run — preserve last data.
         if self._service_paused():
@@ -168,6 +175,7 @@ class DepartureCoordinator(_GoTransitBase):
         except UpdateFailed as err:
             _LOGGER.warning("Next service fetch failed: %s", err)
         except Exception as err:  # noqa: BLE001
+            self.poll_failed = True
             _LOGGER.warning("Next service unexpected error (%s)", type(err).__name__)
 
         # Journey schedule.
@@ -194,6 +202,7 @@ class DepartureCoordinator(_GoTransitBase):
         except UpdateFailed as err:
             _LOGGER.warning("Journey fetch failed: %s", err)
         except Exception as err:  # noqa: BLE001
+            self.poll_failed = True
             _LOGGER.warning("Journey unexpected error (%s)", type(err).__name__)
 
         # Exceptions / cancellation
@@ -218,6 +227,7 @@ class DepartureCoordinator(_GoTransitBase):
             except UpdateFailed as err:
                 _LOGGER.warning("Exceptions fetch failed: %s", err)
             except Exception as err:  # noqa: BLE001
+                self.poll_failed = True
                 _LOGGER.warning("Exceptions unexpected error (%s)", type(err).__name__)
 
         if result["next_departure"]:
@@ -239,6 +249,7 @@ class VehicleCoordinator(_GoTransitBase):
         )
 
     async def _async_update_data(self) -> dict:
+        self.poll_failed = False
         active = parsers.in_commute_window(
             self.commute_start, self.commute_end, dt_util.now().time()
         )
@@ -255,6 +266,7 @@ class VehicleCoordinator(_GoTransitBase):
         except UpdateFailed as err:
             _LOGGER.warning("Vehicle fetch failed: %s", err)
         except Exception as err:  # noqa: BLE001
+            self.poll_failed = True
             _LOGGER.warning("Vehicle unexpected error (%s)", type(err).__name__)
         return result
 
@@ -271,6 +283,7 @@ class AlertCoordinator(_GoTransitBase):
         )
 
     async def _async_update_data(self) -> dict:
+        self.poll_failed = False
         result: dict[str, Any] = {"alerts": [], "updated_at": dt_util.now().isoformat()}
         try:
             raw = await self._get("ServiceUpdate/ServiceAlert/All")
@@ -278,6 +291,7 @@ class AlertCoordinator(_GoTransitBase):
         except UpdateFailed as err:
             _LOGGER.warning("Alert fetch failed: %s", err)
         except Exception as err:  # noqa: BLE001
+            self.poll_failed = True
             _LOGGER.warning("Alert unexpected error (%s)", type(err).__name__)
         return result
 
@@ -297,6 +311,7 @@ class ConsistCoordinator(_GoTransitBase):
         self.pause_outside_service = True
 
     async def _async_update_data(self) -> dict:
+        self.poll_failed = False
         result: dict[str, Any] = {
             "coach_count": None, "engine_number": None, "consist_number": None,
             "lineup": [], "trip_number": None, "updated_at": dt_util.now().isoformat(),
@@ -314,6 +329,7 @@ class ConsistCoordinator(_GoTransitBase):
         except UpdateFailed as err:
             _LOGGER.warning("Consist fetch failed: %s", err)
         except Exception as err:  # noqa: BLE001
+            self.poll_failed = True
             _LOGGER.warning("Consist unexpected error (%s)", type(err).__name__)
         return result
 
@@ -333,6 +349,7 @@ class GuaranteeCoordinator(_GoTransitBase):
         self.pause_outside_service = True
 
     async def _async_update_data(self) -> dict:
+        self.poll_failed = False
         result: dict[str, Any] = {
             "guarantee_active": False, "trip_number": None,
             "affected_stops": [], "reason": None,
@@ -352,5 +369,6 @@ class GuaranteeCoordinator(_GoTransitBase):
         except UpdateFailed as err:
             _LOGGER.debug("Guarantee fetch failed: %s", err)
         except Exception as err:  # noqa: BLE001
+            self.poll_failed = True
             _LOGGER.warning("Guarantee unexpected error (%s)", type(err).__name__)
         return result

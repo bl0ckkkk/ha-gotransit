@@ -21,6 +21,7 @@ from homeassistant.util import dt as dt_util
 from .const import (
     BASE_URL,
     BUFFER_DEFAULTS,
+    COMMUTE_DEFAULTS,
     CONF_API_KEY,
     CONF_COMMUTE_END,
     CONF_COMMUTE_START,
@@ -41,6 +42,7 @@ from .const import (
     DEFAULT_SERVICE_START,
     DEFAULT_TRAVEL_TIME_FIXED,
     DOMAIN,
+    WEEKDAYS,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -133,6 +135,34 @@ def _buffer_fields(settings):
     }
 
 
+def _commute_fields(settings):
+    """Suggested values allow clearing a previously saved optional input."""
+    def optional(key):
+        hint = {"suggested_value": settings[key]} if settings.get(key) else {}
+        return vol.Optional(key, description=hint)
+
+    return {
+        optional("arrive_by"): selector.TimeSelector(),
+        vol.Optional("final_leg_minutes", default=settings.get("final_leg_minutes", 0)):
+            vol.All(int, vol.Range(min=0, max=240)),
+        optional("final_leg_sensor"): selector.EntitySelector(
+            selector.EntitySelectorConfig(domain="sensor")
+        ),
+        vol.Optional("commute_days", default=settings.get("commute_days", list(WEEKDAYS))):
+            selector.SelectSelector(selector.SelectSelectorConfig(
+                options=[{"value": day, "label": day.title()} for day in WEEKDAYS],
+                multiple=True,
+            )),
+        optional("workday_sensor"): selector.EntitySelector(
+            selector.EntitySelectorConfig(domain="binary_sensor")
+        ),
+    }
+
+
+def _commute_options(user_input):
+    return {key: user_input.get(key, default) for key, default in COMMUTE_DEFAULTS.items()}
+
+
 class GoTransitConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     VERSION = 1
 
@@ -217,6 +247,7 @@ class GoTransitConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                         CONF_TRAVEL_TIME_SENSOR: user_input.get(CONF_TRAVEL_TIME_SENSOR, "").strip(),
                         CONF_TRAVEL_TIME_FIXED: user_input.get(CONF_TRAVEL_TIME_FIXED, DEFAULT_TRAVEL_TIME_FIXED),
                         **{key: user_input.get(key, default) for key, default in BUFFER_DEFAULTS.items()},
+                        **_commute_options(user_input),
                         CONF_SERVICE_START: user_input.get(CONF_SERVICE_START, DEFAULT_SERVICE_START),
                         CONF_SERVICE_END: user_input.get(CONF_SERVICE_END, DEFAULT_SERVICE_END),
                     },
@@ -251,6 +282,7 @@ class GoTransitConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             vol.Optional(CONF_TRAVEL_TIME_SENSOR, default=""): str,
             vol.Optional(CONF_TRAVEL_TIME_FIXED, default=DEFAULT_TRAVEL_TIME_FIXED): vol.All(int, vol.Range(min=0, max=120)),
             **_buffer_fields({}),
+            **_commute_fields({}),
             vol.Optional(CONF_SERVICE_START, default=DEFAULT_SERVICE_START): selector.TextSelector(selector.TextSelectorConfig(type=selector.TextSelectorType.TIME)),
             vol.Optional(CONF_SERVICE_END, default=DEFAULT_SERVICE_END): selector.TextSelector(selector.TextSelectorConfig(type=selector.TextSelectorType.TIME)),
         })
@@ -273,7 +305,9 @@ class GoTransitOptionsFlow(config_entries.OptionsFlow):
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> FlowResult:
         if user_input is not None:
-            return self.async_create_entry(title="", data=user_input)
+            return self.async_create_entry(
+                title="", data={**user_input, **_commute_options(user_input)}
+            )
 
         data = self._config_entry.data
         opts = self._config_entry.options
@@ -302,6 +336,7 @@ class GoTransitOptionsFlow(config_entries.OptionsFlow):
                     default=opts.get(CONF_TRAVEL_TIME_FIXED, data.get(CONF_TRAVEL_TIME_FIXED, DEFAULT_TRAVEL_TIME_FIXED)),
                 ): vol.All(int, vol.Range(min=0, max=120)),
                 **_buffer_fields({**data, **opts}),
+                **_commute_fields({**data, **opts}),
                 vol.Optional(
                     CONF_SERVICE_START,
                     default=opts.get(CONF_SERVICE_START, data.get(CONF_SERVICE_START, DEFAULT_SERVICE_START)),

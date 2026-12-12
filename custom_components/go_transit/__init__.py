@@ -95,7 +95,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     await coordinators["consist"].async_refresh()
     await coordinators["guarantee"].async_refresh()
 
-    coordinators["commute"] = setup_commute(hass, entry, coordinators["departures"])
+    coordinators["commute"] = setup_commute(hass, entry, coordinators["departures"], coordinators.copy())
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = coordinators
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
 

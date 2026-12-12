@@ -3,10 +3,15 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime, time, timedelta
 from math import ceil, isfinite
 
-from .const import BUFFER_DEFAULTS, CONF_TRAVEL_TIME_FIXED, DEFAULT_TRAVEL_TIME_FIXED
+from .const import (
+    BUFFER_DEFAULTS,
+    CONF_TRAVEL_TIME_FIXED,
+    DEFAULT_TRAVEL_TIME_FIXED,
+    WEEKDAYS,
+)
 from .parsers import _parse_api_time
 
 
@@ -30,6 +35,37 @@ def travel_settings(settings: dict, reading: str | None) -> dict:
     }
 
 
+def commute_window(now, settings, workday, start, end):
+    """Return local alert eligibility and a deadline anchored to the commute."""
+    clock = now.time().replace(second=0, microsecond=0)
+    try:
+        opening, closing = time.fromisoformat(start), time.fromisoformat(end)
+    except (TypeError, ValueError):
+        # A legacy route may contain an empty or malformed commute window.
+        return False, None
+    overnight = opening > closing
+    inside = (
+        (clock >= opening or clock <= closing)
+        if overnight
+        else opening <= clock <= closing
+    )
+    enabled = (
+        inside
+        and WEEKDAYS[now.weekday()] in settings["commute_days"]
+        and (not settings["workday_sensor"] or workday == "on")
+    )
+    if not settings["arrive_by"]:
+        return enabled, None
+    target = datetime.combine(
+        now.date(), time.fromisoformat(settings["arrive_by"]), now.tzinfo
+    )
+    if overnight and clock >= opening and target.time() < opening:
+        target += timedelta(days=1)
+    # After the deadline resume normal recommendations without labelling
+    # every train for the rest of the day as late.
+    return (enabled, target) if now <= target else (False, None)
+
+
 @dataclass(frozen=True)
 class Train:
     number: str
@@ -38,6 +74,8 @@ class Train:
     arrival: datetime
     leave_by: datetime
     arrival_source: str
+    door_eta: datetime
+    has_prediction: bool
 
     def attributes(self) -> dict:
         return {
@@ -47,6 +85,8 @@ class Train:
             "arrival": self.arrival.isoformat(),
             "leave_by": self.leave_by.isoformat(),
             "arrival_source": self.arrival_source,
+            "door_eta": self.door_eta.isoformat(),
+            "has_prediction": self.has_prediction,
         }
 
 
@@ -56,11 +96,30 @@ class Plan:
     first: Train | None = None
     best: Train | None = None
     minutes_until_leave: int | None = None
+    fastest: Train | None = None
+    backup: Train | None = None
+    target: datetime | None = None
+
+    @property
+    def margin(self):
+        if self.best and self.target:
+            return int((self.target - self.best.door_eta).total_seconds() // 60)
+        return None
+
+    @property
+    def target_status(self):
+        if self.target is None:
+            return "disabled"
+        if self.margin is None:
+            return self.status
+        return "on_time" if self.margin >= 0 else "late"
 
     @property
     def minutes_saved(self) -> int:
         if self.first and self.best:
-            return int((self.first.arrival - self.best.arrival).total_seconds() / 60)
+            return max(
+                0, int((self.first.arrival - self.best.arrival).total_seconds() / 60)
+            )
         return 0
 
     def summary(self, origin: str, destination: str, today) -> str:
@@ -84,17 +143,34 @@ class Plan:
             f"#{trip.number[:16]} from {origin[:42]}. "
             f"Arrive at {destination[:42]} {eta} {clock(trip.arrival)}."
         )
-        if self.minutes_saved:
+        if trip.door_eta != trip.arrival:
+            text += f" Final ETA {clock(trip.door_eta)}."
+        if self.margin is not None:
+            text += (
+                f" {self.margin} min to spare."
+                if self.margin > 0
+                else " Right on target."
+                if not self.margin
+                else f" {-self.margin} min late."
+            )
+        elif self.minutes_saved:
             text += f" Save {self.minutes_saved} min over the next train."
         return text[:255]
 
 
-def plan_commute(data: dict, now: datetime, required_minutes: int) -> Plan:
+def plan_commute(
+    data: dict,
+    now: datetime,
+    required_minutes: int,
+    *,
+    final_minutes: int = 0,
+    target: datetime | None = None,
+) -> Plan:
     """Compare reachable direct trains. Never rely on a delay to make a train."""
     if data.get("service_paused"):
-        return Plan("paused")
+        return Plan("paused", target=target)
     if "direct_trains" not in data:
-        return Plan("unavailable")
+        return Plan("unavailable", target=target)
 
     candidates = []
     updates = data.get("boarding_updates", {})
@@ -116,7 +192,8 @@ def plan_commute(data: dict, now: datetime, required_minutes: int) -> Plan:
         if update.get("cancelled"):
             continue
         prediction = _parse_api_time(update.get("computed"))
-        if not prediction or prediction.year == 1900:
+        has_prediction = bool(prediction and prediction.year != 1900)
+        if not has_prediction:
             prediction = start
         # Carry a positive boarding delay into the estimated arrival only once.
         delay = max(timedelta(0), prediction - start)
@@ -126,20 +203,43 @@ def plan_commute(data: dict, now: datetime, required_minutes: int) -> Plan:
         deadline = deadline.replace(second=0, microsecond=0)
         if deadline < now or departure <= now:
             continue
+        arrival = (end + delay).replace(tzinfo=now.tzinfo)
         candidates.append(
             Train(
                 number,
                 scheduled,
                 departure,
-                (end + delay).replace(tzinfo=now.tzinfo),
+                arrival,
                 deadline,
                 "estimated" if delay else "scheduled",
+                arrival + timedelta(minutes=final_minutes),
+                has_prediction,
             )
         )
 
     if not candidates:
-        return Plan("no_match")
+        return Plan("no_match", target=target)
     first = min(candidates, key=lambda trip: (trip.departure, trip.arrival))
-    best = min(candidates, key=lambda trip: (trip.arrival, trip.departure))
+    fastest = min(candidates, key=lambda trip: (trip.arrival, trip.departure))
+    best = fastest
+    if target:
+        eligible = [trip for trip in candidates if trip.door_eta <= target]
+        # Prefer the latest safe leave time, then the greatest remaining margin.
+        best = max(
+            eligible,
+            key=lambda trip: (trip.leave_by, -trip.arrival.timestamp()),
+            default=fastest,
+        )
+    backup = min(
+        (
+            trip
+            for trip in candidates
+            if trip.departure > best.departure
+            and trip.leave_by > best.leave_by
+            and trip.number != best.number
+        ),
+        key=lambda trip: (trip.departure, trip.arrival),
+        default=None,
+    )
     remaining = ceil((best.leave_by - now).total_seconds() / 60)
-    return Plan("ready", first, best, remaining)
+    return Plan("ready", first, best, remaining, fastest, backup, target)

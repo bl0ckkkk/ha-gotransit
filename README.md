@@ -13,15 +13,22 @@ A HACS-compatible custom integration that brings live GO Transit data into Home 
 
 ## What it does
 
-Once installed, the integration creates a **device per monitored route** in Home Assistant, each with fourteen sensors, a catchable binary sensor, and a live train tracker:
+Once installed, the integration creates a **device per monitored route** in Home Assistant, each with 19 sensors, two binary sensors, a platform event and a live train tracker:
 
 | Sensor | What it shows |
 |--------|--------------|
-| **Smart Commute** | When to leave, which reachable train arrives first and how much time it saves |
+| **Smart Commute** | When to leave, which train to board and when to expect arrival |
 | **Leave By** | Timestamp for leaving for the recommended train |
 | **Minutes Until Leave** | Countdown to the recommended leave time in whole minutes |
 | **Next Catchable Train** | Departure timestamp of the first reachable direct train |
-| **Fastest Arrival** | Arrival timestamp of the recommended train |
+| **Fastest Arrival** | Earliest reachable station arrival, even with an arrival target |
+| **Arrive By** | Optional deadline at your final destination, with the remaining margin in minutes |
+| **Door-to-Door ETA** | Estimated final arrival including the walk or drive after the train |
+| **Backup Train** | Next reachable departure with a later leave deadline than the recommended train |
+| **Commute Confidence** | Whether the recommendation relies on live predictions, schedules or fallback data |
+| **API Health** | Feed freshness and request failures for the route |
+| **Leave Now** (binary) | On during the last minute before the leave deadline on eligible commute days |
+| **Platform Update** (event) | Confirmation or reassignment of the next train's platform |
 | **Next Departure** | The next train's departure as a timestamp — Home Assistant renders it as the clock time plus a relative "in X minutes" countdown |
 | **Platform** | The boarding platform for your next train (actual track once posted, scheduled otherwise) |
 | **Status** | Human-readable `On time` / `Delayed` / `Cancelled` for your next train |
@@ -48,13 +55,40 @@ To get started, open **Settings → Devices & services → GO Transit → Config
 
 For the example above, a 25-minute drive, 4 minutes to park, 3 minutes to walk and a 2-minute boarding buffer require 34 minutes. Fractional travel minutes round up. The planner uses the configured fallback if the travel reading is missing, non-numeric, negative or at least 24 hours.
 
+### Arrive By and the last leg
+
+For an 8:30 AM office arrival, enter **08:30** and **10 minutes** for the walk from Union. A train reaching Union at 8:14 gets you to the office at 8:24, six minutes early. For the return route you can select a separate travel sensor reporting the drive from the station to home. Its current reading is an estimate for the later drive.
+
+With a target, the recommendation uses the latest safe leave time that meets the deadline among the returned direct trains. If none can make it, the fastest reachable option shows how late you would be. Fastest Arrival always measures station arrival. Door-to-Door ETA follows the recommendation. The optional target expires after its local time passes. Overnight commute windows support a target after midnight. Increase the departure limit if your target falls beyond the visible results. The integration does not search the full day.
+
+Leave Now turns on from one minute before the deadline through the deadline. Reminders use your commute window, selected local weekdays and an optional [Workday binary sensor](https://www.home-assistant.io/integrations/workday/). All days are enabled by default. For holidays, configure Workday for your region and select it on the route. A configured Workday sensor must report `on`. Trains remain visible on days off. Platform Update tracks the next departure, which may differ from the recommended train. It establishes a baseline at startup and trip changes, then emits `confirmed` or `changed` for an actual platform posting.
+
+### Automation blueprints
+
+Install v1.2 first. Select **Import**, review the automation, then choose the indicated route entity and a phone registered with the Home Assistant Companion app. Create one automation per route and phone. The links point to the tested YAML revision. You can also copy the linked entity's file URL into **Settings → Automations & scenes → Blueprints → Import Blueprint**.
+
+| Route entity and YAML | Phone notification | Install |
+|---|---|---|
+| [Leave Now](https://github.com/bl0ckkkk/ha-gotransit/blob/cdf204d20206905e13b4ace9e25774d7499b1f28/blueprints/automation/go_transit/leave_now.yaml) | Reminds you in the last minute and includes the next backup when available. Waits two hours before another reminder. | [Import](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Fbl0ckkkk%2Fha-gotransit%2Fblob%2Fcdf204d20206905e13b4ace9e25774d7499b1f28%2Fblueprints%2Fautomation%2Fgo_transit%2Fleave_now.yaml) |
+| [Smart Commute](https://github.com/bl0ckkkk/ha-gotransit/blob/cdf204d20206905e13b4ace9e25774d7499b1f28/blueprints/automation/go_transit/arrive_by.yaml) | Warns when the target becomes unreachable in the current results. Waits one hour before another warning. | [Import](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Fbl0ckkkk%2Fha-gotransit%2Fblob%2Fcdf204d20206905e13b4ace9e25774d7499b1f28%2Fblueprints%2Fautomation%2Fgo_transit%2Farrive_by.yaml) |
+| [Platform Update](https://github.com/bl0ckkkk/ha-gotransit/blob/cdf204d20206905e13b4ace9e25774d7499b1f28/blueprints/automation/go_transit/platform_update.yaml) | Announces platform confirmation and changes for the next departure. | [Import](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Fbl0ckkkk%2Fha-gotransit%2Fblob%2Fcdf204d20206905e13b4ace9e25774d7499b1f28%2Fblueprints%2Fautomation%2Fgo_transit%2Fplatform_update.yaml) |
+| [API Health](https://github.com/bl0ckkkk/ha-gotransit/blob/cdf204d20206905e13b4ace9e25774d7499b1f28/blueprints/automation/go_transit/api_health.yaml) | Warns after five minutes in either stale or offline state. Scheduled pauses and optional feed failures stay quiet. | [Import](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Fbl0ckkkk%2Fha-gotransit%2Fblob%2Fcdf204d20206905e13b4ace9e25774d7499b1f28%2Fblueprints%2Fautomation%2Fgo_transit%2Fapi_health.yaml) |
+
+Notifications can display travel details on the phone's lock screen. The blueprints do not detect whether you boarded. A deadline warning can therefore appear after a departure drops out of the upcoming feed. The leave, arrival and platform alerts use the route's active commute period. API health warnings run independently.
+
+### Data quality
+
+**Commute Confidence** reports `live` for a matching boarding prediction or `scheduled` when using timetable data. The travel source attributes distinguish fixed minutes from sensor readings. A missing configured reading yields `fallback`. Travel readings over 15 minutes old use fixed minutes, mark the plan `stale` and suppress Leave Now. Missing cancellation coverage can yield `limited`. Other states include `offline`, `paused` and `no_match`.
+
+**API Health** reports `healthy`, `degraded`, `stale`, `offline` or `paused`. Its `feeds` attribute contains each feed's status, last successful request and request failure count since setup or reload. A restricted car-detail endpoint can degrade health while the timetable still works. A missing or stale timetable suppresses recommendations. No API keys, request URLs or raw error messages are included.
+
 ### How the recommendation works
 
 - Compares direct rail trips within the configured line and upcoming departure limit. It excludes known cancellations and trips that skip either station. A connecting itinerary may still appear in Upcoming Departures.
 - Matches boarding predictions by trip number and date. The earlier of the scheduled and predicted departure sets the leave deadline, rounded down to the minute. A delay can clear before you board.
 - Adds a positive boarding delay to the scheduled arrival as a simple estimate. Without a positive delay, the arrival is scheduled. This is a planning aid. Confirm changes with GO before travelling.
 - Recalculates on the clock, travel sensor changes and departure refreshes. It reuses the route's existing feeds. Set Home Assistant to the Toronto time zone for GO local times.
-- The summary reports a missing schedule, paused service, or no reachable train in the current results. The four time sensors become unavailable in those cases. Schedule data older than four minutes is discarded on the next calculation.
+- The summary reports a missing schedule, paused service, or no reachable train in the current results. Trip-dependent time sensors become unavailable in those cases. Schedule data older than four minutes is discarded on the next calculation.
 
 The summary's state works as a spoken notification. Its attributes include `status`, `trip_number`, `leave_by`, `departure`, `arrival`, `arrival_source`, `next_catchable`, `minutes_saved`, `travel_source`, `required_minutes` and the three buffers. When the exceptions feed is unavailable, `exceptions_checked` is false and a scheduled train could still be cancelled. Check that flag if your automation requires confirmation.
 
@@ -139,6 +173,10 @@ Enter your OpenMetrolinx API key. The integration will immediately call the GO A
 | **Time to park** | Optional | Minutes to park, default 0 |
 | **Walk to the platform** | Optional | Minutes from arrival or parking to the platform, default 0 |
 | **Boarding buffer** | Optional | Additional minutes before departure, default 2 |
+| **Arrive by** | Optional | Local deadline at your final destination. Leave blank to optimize for earliest arrival |
+| **Travel after the train** | Optional | 0-240 minutes or a sensor in minutes with the fixed value as fallback |
+| **Commute days** | Optional | Weekdays for reminders, default every day |
+| **Workday sensor** | Optional | A binary sensor that must be on for reminders |
 | **Service hours start** | ❌ | HH:MM — departure/consist/guarantee coordinators pause before this. Default `05:00` |
 | **Service hours end** | ❌ | HH:MM — same coordinators pause after this. Default `01:30` (overnight window) |
 

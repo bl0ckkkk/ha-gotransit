@@ -66,6 +66,7 @@ def route(monkeypatch):
         ),
     )
     stub("homeassistant.components.binary_sensor", BinarySensorEntity=object)
+    stub("homeassistant.components.event", EventEntity=object)
     stub("homeassistant.config_entries", ConfigEntry=object)
     stub("homeassistant.core", HomeAssistant=object, callback=lambda func: func)
     stub(
@@ -100,6 +101,9 @@ def route(monkeypatch):
         "smart_commute",
         "sensor",
         "binary_sensor",
+        "event",
+        "health",
+        "const",
     )
     try:
         yield SimpleNamespace(
@@ -301,7 +305,7 @@ def test_entities_follow_options_traffic_and_clock_without_polling(route):
     for platform in (route.sensor, route.binary_sensor):
         asyncio.run(platform.async_setup_entry(hass, entry, entities.extend))
     sensors = {entity._attr_unique_id: entity for entity in entities}
-    assert len(sensors) == 15
+    assert len(sensors) == 21
     assert "synthetic-test-only" not in repr(commute.data)
     summary = sensors["am_smart_commute"]
     assert summary.extra_state_attributes["required_minutes"] == 36
@@ -331,3 +335,158 @@ def test_entities_follow_options_traffic_and_clock_without_polling(route):
     for unsubscribe in cleanup:
         unsubscribe()
     assert not route.listeners
+
+
+def test_arrive_by_is_latest_feasible_and_fastest_remains_independent(route):
+    data = schedule(route)
+    target = NOW.replace(hour=8, minute=52)
+    plan = route.commute.plan_commute(data, NOW, 20, target=target, final_minutes=10)
+    assert plan.first.number == plan.fastest.number == "1234"
+    assert plan.best.number == "1236"
+    assert plan.best.door_eta == target
+    assert plan.target_status == "on_time"
+    assert plan.margin == 0
+    assert plan.minutes_saved == 0
+    assert plan.backup is None
+    assert "Right on target" in plan.summary("BU", "UN", NOW.date())
+
+    plan = route.commute.plan_commute(data, NOW, 20, target=target, final_minutes=11)
+    assert plan.best.number == "1234"
+    assert plan.backup.number == "1236"
+    assert plan.margin == 27
+    data["excluded_trips"] = {"1234"}
+    late = route.commute.plan_commute(data, NOW, 20, target=target, final_minutes=11)
+    assert late.best.number == "1236"
+    assert late.target_status == "late"
+    assert late.margin == -1
+    assert late.backup is None
+    assert "1 min late" in late.summary("BU", "UN", NOW.date())
+
+
+def test_backup_is_later_and_reachable_not_just_second_row(route):
+    data = schedule(route)
+    early = data["direct_trains"][0]
+    data["direct_trains"].append(dict(early, trip_number="9"))
+    assert route.commute.plan_commute(data, NOW, 1).backup.number == "1236"
+    data["excluded_trips"] = {"1236"}
+    assert route.commute.plan_commute(data, NOW, 1).backup is None
+
+
+def test_overnight_commute_off_days_and_workday_gate(route):
+    settings = {
+        **route.const.COMMUTE_DEFAULTS,
+        "arrive_by": "01:15:00",
+        "workday_sensor": "binary_sensor.workday",
+        "commute_days": ["sun"],
+    }
+    now = NOW.replace(hour=23)
+
+    def window(workday):
+        return route.commute.commute_window(now, settings, workday, "21:00", "02:00")
+
+    active, target = window("on")
+    assert active and target == NOW.replace(day=22, hour=1, minute=15)
+    for reading in ("unavailable", "off", "unknown", None):
+        assert not window(reading)[0]
+    settings["commute_days"] = ["mon"]
+    assert not window("on")[0]
+    now = NOW.replace(day=22, hour=0)
+    assert window("on") == (True, target)
+    now = NOW.replace(day=22, hour=1, minute=16)
+    assert window("on") == (False, None)
+
+
+def test_leave_now_traffic_and_confidence_follow_updates(route):
+    coord = poll(route, fx.EXCEPTIONS_NONE)
+    coord.data["boarding_updates"] = {
+        ("1234", NOW.date()): {"computed": "2026-06-21 07:12:00"}
+    }
+    states = {
+        "sensor.drive": SimpleNamespace(state="35"),
+        "binary_sensor.work": SimpleNamespace(state="on"),
+        "sensor.last": SimpleNamespace(state="10"),
+    }
+    cleanup = []
+    entry = SimpleNamespace(
+        async_on_unload=cleanup.append,
+        data={},
+        options={
+            "arrive_by": "08:30:00",
+            "travel_time_sensor": "sensor.drive",
+            "final_leg_sensor": "sensor.last",
+            "final_leg_minutes": 20,
+            "workday_sensor": "binary_sensor.work",
+            "parking_minutes": 4,
+        },
+    )
+    commute = route.smart_commute.setup_commute(
+        SimpleNamespace(states=states), entry, coord
+    )
+    assert commute.data["confidence"] == "live"
+    assert commute.data["plan"].margin == 6
+    assert commute.data["leave_now"]
+    states["binary_sensor.work"].state = "off"
+    route.listeners["binary_sensor.work"]()
+    assert not commute.data["leave_now"]
+    states["binary_sensor.work"].state = "on"
+    states["sensor.last"].state = "unknown"
+    route.listeners["sensor.last"]()
+    assert commute.data["confidence"] == "fallback"
+    assert commute.data["plan"].margin == -4
+    states["sensor.last"].last_reported = NOW - timedelta(minutes=16)
+    route.listeners["clock"]()
+    assert commute.data["confidence"] == "stale"
+    assert not commute.data["leave_now"]
+    states["sensor.last"] = SimpleNamespace(state="10")
+    route.clock.now = NOW + timedelta(minutes=1, seconds=1)
+    route.listeners["clock"]()
+    assert commute.data["plan"].best.number == "1236"
+    assert commute.data["confidence"] == "scheduled"
+    assert not commute.data["leave_now"]
+    del coord.data["excluded_trips"]
+    route.listeners["schedule"]()
+    assert commute.data["confidence"] == "limited"
+    for unsubscribe in cleanup:
+        unsubscribe()
+    assert not route.listeners
+
+
+def test_route_health_distinguishes_partial_failure_and_never_exports_key(route):
+    coord = poll(route, fx.EXCEPTIONS_NONE)
+    coord.last_successful_request = NOW.isoformat()
+    feeds = {"departures": coord}
+    assert route.health.health_report(feeds, NOW)[0] == "healthy"
+    coord._note_failure()
+    coord._note_success()
+    state, report = route.health.health_report(feeds, NOW)
+    assert state == "degraded"
+    assert report["departures"]["failed_requests"] == 1
+    assert set(report["departures"]) == {"last_success", "status", "failed_requests"}
+    assert route.health.health_report(feeds, NOW + timedelta(minutes=5))[0] == "stale"
+    del coord.data["direct_trains"]
+    assert route.health.health_report(feeds, NOW)[0] == "offline"
+    coord.data["service_paused"] = True
+    assert route.health.health_report(feeds, NOW)[0] == "paused"
+
+
+def test_platform_posts_reassignments_and_trip_rollover(route):
+    coord = poll(route, fx.EXCEPTIONS_NONE)
+    event = route.event.PlatformUpdate(
+        coord,
+        SimpleNamespace(data={"commute_active": True}),
+        SimpleNamespace(entry_id="sample"),
+    )
+    events = []
+    event._trigger_event = lambda kind, payload: events.append((kind, payload))
+    event.async_write_ha_state = lambda: None
+    dep = coord.data["next_departure"]
+    for value in (None, "2", "2", "", "2", "3"):
+        dep["actual_platform"] = value
+        event._observe()
+    assert [kind for kind, _ in events] == ["confirmed", "changed"]
+    assert events[-1][1]["previous_platform"] == "2"
+    dep.update(trip_number="9999", actual_platform="1")
+    event._observe()
+    dep.update(is_cancelled=True, actual_platform="4")
+    event._observe()
+    assert len(events) == 2

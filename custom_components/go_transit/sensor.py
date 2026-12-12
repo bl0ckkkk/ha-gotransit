@@ -72,6 +72,11 @@ COMMUTE_SENSORS = {
     "minutes_until_leave": ("Minutes Until Leave", "mdi:timer-outline"),
     "next_catchable_train": ("Next Catchable Train", "mdi:train"),
     "fastest_arrival": ("Fastest Arrival", "mdi:clock-check-outline"),
+    "arrive_by": ("Arrive By", "mdi:bullseye-arrow"),
+    "door_to_door_eta": ("Door-to-Door ETA", "mdi:map-clock-outline"),
+    "backup_train": ("Backup Train", "mdi:train-variant"),
+    "commute_confidence": ("Commute Confidence", "mdi:signal"),
+    "api_health": ("API Health", "mdi:cloud-check-outline"),
 }
 
 
@@ -89,44 +94,62 @@ class GoTransitCommuteSensor(CoordinatorEntity, SensorEntity):
         if key == "minutes_until_leave":
             self._attr_device_class = SensorDeviceClass.DURATION
             self._attr_native_unit_of_measurement = "min"
-        elif key != "smart_commute":
+        elif key not in ("smart_commute", "api_health", "commute_confidence"):
             self._attr_device_class = SensorDeviceClass.TIMESTAMP
 
     @property
     def available(self) -> bool:
-        return super().available and (
-            self._key == "smart_commute" or self.coordinator.data["plan"].best is not None
-        )
+        return super().available and self.native_value is not None
 
     @property
     def native_value(self):
         data = self.coordinator.data
         plan = data["plan"]
-        if self._key == "smart_commute":
-            return data["summary"]
-        if not plan.best:
-            return None
         return {
-            "leave_by": plan.best.leave_by,
+            "smart_commute": data["summary"],
+            "leave_by": plan.best.leave_by if plan.best else None,
             "minutes_until_leave": plan.minutes_until_leave,
-            "next_catchable_train": plan.first.departure,
-            "fastest_arrival": plan.best.arrival,
+            "next_catchable_train": plan.first.departure if plan.first else None,
+            "fastest_arrival": plan.fastest.arrival if plan.fastest else None,
+            "backup_train": plan.backup.departure if plan.backup else None,
+            "arrive_by": plan.target,
+            "door_to_door_eta": plan.best.door_eta if plan.best else None,
+            "commute_confidence": data["confidence"],
+            "api_health": data["api_health"],
         }[self._key]
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         data = self.coordinator.data
         plan = data["plan"]
-        if self._key == "smart_commute":
+        if self._key == "api_health":
+            return {"feeds": data["feed_status"]}
+        if self._key == "commute_confidence":
+            return {
+                **data["travel"],
+                "exceptions_checked": data["exceptions_checked"],
+                "has_prediction": bool(plan.best and plan.best.has_prediction),
+            }
+        if self._key in ("smart_commute", "arrive_by"):
             return {
                 "status": plan.status,
+                "target_status": plan.target_status,
+                "arrive_by": plan.target.isoformat() if plan.target else None,
+                "margin_minutes": plan.margin,
+                "commute_active": data["commute_active"],
+                "confidence": data["confidence"],
                 **data["travel"],
                 "exceptions_checked": data["exceptions_checked"],
                 **(plan.best.attributes() if plan.best else {}),
                 "next_catchable": plan.first.attributes() if plan.first else None,
+                "backup": plan.backup.attributes() if plan.backup else None,
                 "minutes_saved": plan.minutes_saved,
             }
-        trip = plan.first if self._key == "next_catchable_train" else plan.best
+        trip = {
+            "next_catchable_train": plan.first,
+            "fastest_arrival": plan.fastest,
+            "backup_train": plan.backup,
+        }.get(self._key, plan.best)
         return trip.attributes() if trip else {}
 
 

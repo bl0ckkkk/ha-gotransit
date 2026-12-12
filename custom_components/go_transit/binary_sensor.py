@@ -22,7 +22,8 @@ async def async_setup_entry(
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     coords = hass.data[DOMAIN][entry.entry_id]
-    async_add_entities([GoTransitCatchableSensor(coords["commute"], coords["departures"].line_name, entry)])
+    args = (coords["commute"], coords["departures"].line_name, entry)
+    async_add_entities([GoTransitCatchableSensor(*args), GoTransitLeaveNowSensor(*args)])
 
 
 class GoTransitCatchableSensor(CoordinatorEntity, BinarySensorEntity):
@@ -52,3 +53,36 @@ class GoTransitCatchableSensor(CoordinatorEntity, BinarySensorEntity):
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         return self.coordinator.data["catchable_attributes"]
+
+
+class GoTransitLeaveNowSensor(CoordinatorEntity, BinarySensorEntity):
+    """Signal the last minute before the recommended deadline on commute days."""
+
+    _attr_has_entity_name = True
+    _attr_name = "Leave Now"
+    _attr_icon = "mdi:run-fast"
+
+    def __init__(self, coordinator, line_name: str, entry: ConfigEntry):
+        super().__init__(coordinator)
+        self._attr_unique_id = f"{entry.entry_id}_leave_now"
+        self._attr_device_info = DeviceInfo(
+            identifiers={(DOMAIN, entry.entry_id)},
+            name=entry.title,
+            manufacturer="Metrolinx",
+            model=line_name or "GO Transit",
+        )
+
+    @property
+    def is_on(self) -> bool:
+        return self.coordinator.data["leave_now"]
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        data = self.coordinator.data
+        plan = data["plan"]
+        return {
+            "summary": data["summary"],
+            "confidence": data["confidence"],
+            "backup": plan.backup.attributes() if plan.backup else None,
+            **(plan.best.attributes() if plan.best else {}),
+        }
