@@ -69,10 +69,23 @@ Install v1.2 first. Select **Import**, review the automation, then choose the in
 
 | Route entity and YAML | Phone notification | Install |
 |---|---|---|
-| [Leave Now](https://github.com/bl0ckkkk/ha-gotransit/blob/cdf204d20206905e13b4ace9e25774d7499b1f28/blueprints/automation/go_transit/leave_now.yaml) | Reminds you in the last minute and includes the next backup when available. Waits two hours before another reminder. | [Import](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Fbl0ckkkk%2Fha-gotransit%2Fblob%2Fcdf204d20206905e13b4ace9e25774d7499b1f28%2Fblueprints%2Fautomation%2Fgo_transit%2Fleave_now.yaml) |
-| [Smart Commute](https://github.com/bl0ckkkk/ha-gotransit/blob/cdf204d20206905e13b4ace9e25774d7499b1f28/blueprints/automation/go_transit/arrive_by.yaml) | Warns when the target becomes unreachable in the current results. Waits one hour before another warning. | [Import](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Fbl0ckkkk%2Fha-gotransit%2Fblob%2Fcdf204d20206905e13b4ace9e25774d7499b1f28%2Fblueprints%2Fautomation%2Fgo_transit%2Farrive_by.yaml) |
-| [Platform Update](https://github.com/bl0ckkkk/ha-gotransit/blob/cdf204d20206905e13b4ace9e25774d7499b1f28/blueprints/automation/go_transit/platform_update.yaml) | Announces platform confirmation and changes for the next departure. | [Import](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Fbl0ckkkk%2Fha-gotransit%2Fblob%2Fcdf204d20206905e13b4ace9e25774d7499b1f28%2Fblueprints%2Fautomation%2Fgo_transit%2Fplatform_update.yaml) |
-| [API Health](https://github.com/bl0ckkkk/ha-gotransit/blob/cdf204d20206905e13b4ace9e25774d7499b1f28/blueprints/automation/go_transit/api_health.yaml) | Warns after five minutes in either stale or offline state. Scheduled pauses and optional feed failures stay quiet. | [Import](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Fbl0ckkkk%2Fha-gotransit%2Fblob%2Fcdf204d20206905e13b4ace9e25774d7499b1f28%2Fblueprints%2Fautomation%2Fgo_transit%2Fapi_health.yaml) |
+| [Leave Now](https://github.com/bl0ckkkk/ha-gotransit/blob/69038445edd901f05768dd5ada0215ef3cc547a6/blueprints/automation/go_transit/leave_now.yaml) | Reminds you in the last minute and includes the next backup when available. Waits two hours before another reminder. | [Import](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Fbl0ckkkk%2Fha-gotransit%2Fblob%2F69038445edd901f05768dd5ada0215ef3cc547a6%2Fblueprints%2Fautomation%2Fgo_transit%2Fleave_now.yaml) |
+| [Smart Commute](https://github.com/bl0ckkkk/ha-gotransit/blob/69038445edd901f05768dd5ada0215ef3cc547a6/blueprints/automation/go_transit/arrive_by.yaml) | Warns when the target becomes unreachable in the current results. Waits one hour before another warning. | [Import](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Fbl0ckkkk%2Fha-gotransit%2Fblob%2F69038445edd901f05768dd5ada0215ef3cc547a6%2Fblueprints%2Fautomation%2Fgo_transit%2Farrive_by.yaml) |
+| [Platform Update](https://github.com/bl0ckkkk/ha-gotransit/blob/69038445edd901f05768dd5ada0215ef3cc547a6/blueprints/automation/go_transit/platform_update.yaml) | Announces platform confirmation and changes for the next departure. | [Import](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Fbl0ckkkk%2Fha-gotransit%2Fblob%2F69038445edd901f05768dd5ada0215ef3cc547a6%2Fblueprints%2Fautomation%2Fgo_transit%2Fplatform_update.yaml) |
+| [API Health](https://github.com/bl0ckkkk/ha-gotransit/blob/69038445edd901f05768dd5ada0215ef3cc547a6/blueprints/automation/go_transit/api_health.yaml) | Warns after five minutes in either stale or offline state. Scheduled pauses and optional feed failures stay quiet. | [Import](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Fbl0ckkkk%2Fha-gotransit%2Fblob%2F69038445edd901f05768dd5ada0215ef3cc547a6%2Fblueprints%2Fautomation%2Fgo_transit%2Fapi_health.yaml) |
+
+Leave Now puts your deadline first. Both time-based reminders use local 12-hour times. A sample expanded notification looks like this when both a final walk and a backup train are available.
+
+```text
+🚆 GO Transit · Time to leave
+Leave by 8:08 AM
+🚉 Burlington GO · 8:42 AM · #1710
+🏙️ Union Station · 9:45 AM
+🚶 Final arrival · 9:55 AM
+↪️ Backup · 9:12 AM · #1012
+```
+
+If you imported an earlier preview, update the integration and re-import Leave Now and Smart Commute from the links above to pick up the new layouts.
 
 Notifications can display travel details on the phone's lock screen. The blueprints do not detect whether you boarded. A deadline warning can therefore appear after a departure drops out of the upcoming feed. The leave, arrival and platform alerts use the route's active commute period. API health warnings run independently.
 
