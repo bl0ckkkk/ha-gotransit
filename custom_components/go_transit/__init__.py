@@ -4,28 +4,27 @@ from __future__ import annotations
 import logging
 
 from homeassistant.config_entries import ConfigEntry
-
 from homeassistant.core import HomeAssistant
 
 from .const import (
     CONF_API_KEY,
     CONF_COMMUTE_END,
     CONF_COMMUTE_START,
-    CONF_SERVICE_END,
-    CONF_SERVICE_START,
-    DEFAULT_SERVICE_END,
-    DEFAULT_SERVICE_START,
-    PLATFORMS,
     CONF_FROM_STOP,
     CONF_FROM_STOP_CODE,
     CONF_LINE_CODE,
     CONF_LINE_NAME,
     CONF_MAX_DEPARTURES,
+    CONF_SERVICE_END,
+    CONF_SERVICE_START,
     CONF_TO_STOP,
     CONF_TO_STOP_CODE,
     DEFAULT_COMMUTE_END,
     DEFAULT_COMMUTE_START,
+    DEFAULT_SERVICE_END,
+    DEFAULT_SERVICE_START,
     DOMAIN,
+    PLATFORMS,
 )
 from .coordinator import (
     AlertCoordinator,
@@ -34,32 +33,33 @@ from .coordinator import (
     GuaranteeCoordinator,
     VehicleCoordinator,
 )
+from .smart_commute import setup_commute
 
 _LOGGER = logging.getLogger(__name__)
 
 
 def _build_coordinators(hass: HomeAssistant, entry: ConfigEntry) -> dict:
-    kwargs = dict(
-        hass=hass,
-        api_key=entry.data[CONF_API_KEY],
-        from_stop_code=entry.data[CONF_FROM_STOP_CODE],
-        from_stop_name=entry.data[CONF_FROM_STOP],
-        to_stop_code=entry.data[CONF_TO_STOP_CODE],
-        to_stop_name=entry.data[CONF_TO_STOP],
-        line_code=entry.data.get(CONF_LINE_CODE, ""),
-        line_name=entry.data.get(CONF_LINE_NAME, ""),
-        max_departures=entry.options.get(
+    kwargs = {
+        "hass": hass,
+        "api_key": entry.data[CONF_API_KEY],
+        "from_stop_code": entry.data[CONF_FROM_STOP_CODE],
+        "from_stop_name": entry.data[CONF_FROM_STOP],
+        "to_stop_code": entry.data[CONF_TO_STOP_CODE],
+        "to_stop_name": entry.data[CONF_TO_STOP],
+        "line_code": entry.data.get(CONF_LINE_CODE, ""),
+        "line_name": entry.data.get(CONF_LINE_NAME, ""),
+        "max_departures": entry.options.get(
             CONF_MAX_DEPARTURES, entry.data.get(CONF_MAX_DEPARTURES, 5)
         ),
-        commute_start=entry.options.get(
+        "commute_start": entry.options.get(
             CONF_COMMUTE_START,
             entry.data.get(CONF_COMMUTE_START, DEFAULT_COMMUTE_START),
         ),
-        commute_end=entry.options.get(
+        "commute_end": entry.options.get(
             CONF_COMMUTE_END,
             entry.data.get(CONF_COMMUTE_END, DEFAULT_COMMUTE_END),
         ),
-    )
+    }
     svc_start = entry.options.get(
         CONF_SERVICE_START, entry.data.get(CONF_SERVICE_START, DEFAULT_SERVICE_START)
     )
@@ -95,6 +95,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     await coordinators["consist"].async_refresh()
     await coordinators["guarantee"].async_refresh()
 
+    coordinators["commute"] = setup_commute(hass, entry, coordinators["departures"])
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = coordinators
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
 

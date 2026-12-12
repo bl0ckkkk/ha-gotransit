@@ -8,7 +8,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "custom_components", "go_transit"))
 
 import parsers
-import fixtures as fx
+from tests import fixtures as fx
 
 
 # ----------------------------------------------------------------------------

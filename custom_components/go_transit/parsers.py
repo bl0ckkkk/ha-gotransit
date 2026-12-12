@@ -133,6 +133,24 @@ def parse_next_service(raw: dict, line_code: str, destination: str = "") -> dict
     }
 
 
+def boarding_updates(raw: dict) -> dict:
+    """Index stop predictions by trip and service date, including later trains."""
+    updates = {}
+    for line in _as_list((raw.get("NextService") or {}).get("Lines")):
+        scheduled = _parse_api_time(line.get("ScheduledDepartureTime"))
+        number = str(line.get("TripNumber") or "").strip()
+        if number and scheduled:
+            updates[number, scheduled.date()] = {
+                "computed": line.get("ComputedDepartureTime"),
+                "cancelled": (
+                    str(line.get("IsCancelled")).lower() == "true"
+                    or any(str(line.get(key)).lower() in ("cancelled", "canceled")
+                           for key in ("Status", "DepartureStatus"))
+                ),
+            }
+    return updates
+
+
 def parse_consist(raw: dict, trip_number: str) -> dict:
     """Parse Fleet/Consist/All and join to trip_number via RemainingTrip."""
     result = {
@@ -189,6 +207,12 @@ def parse_exceptions(raw: dict, trip_number: str, from_stop_code: str) -> dict:
                 break
         break
     return result
+
+
+def stop_unavailable(exception: dict) -> bool:
+    """A cancelled train or skipped stop cannot serve the configured journey."""
+    return (exception["is_cancelled"] or exception["stop_is_cancelled"]
+            or not exception["stop_is_stopping"])
 
 
 def parse_guarantee(raw: dict, from_stop_code: str) -> dict:
@@ -269,7 +293,7 @@ def parse_trains(raw: dict, line_code: str) -> list[dict]:
     return result
 
 
-def parse_journey(raw: dict) -> list[dict]:
+def parse_journey(raw: dict, *, direct_line: str | None = None) -> list[dict]:
     """Parse Schedule/Journey into a flat list of upcoming departures.
 
     SchJourneys holds one (or few) journey groups; each group's Services list
@@ -280,7 +304,7 @@ def parse_journey(raw: dict) -> list[dict]:
     time keeping the option with the fewest transfers (the direct train wins
     over connecting variants) and sort by departure. Times come as
     'YYYY-MM-DD HH:MM:SS'."""
-    by_departure: dict[str, dict] = {}
+    by_departure = {}
     for journey in _as_list(raw.get("SchJourneys")):
         for service in _as_list(journey.get("Services")):
             trips = _as_list((service.get("Trips") or {}).get("Trip"))
@@ -292,6 +316,14 @@ def parse_journey(raw: dict) -> list[dict]:
                 transfers = int(service.get("transferCount", len(trips) - 1))
             except (ValueError, TypeError):
                 transfers = max(len(trips) - 1, 0)
+            # Filter before deduplication so a bus at the same time cannot
+            # hide a direct train. None preserves the public schedule format.
+            if direct_line is not None:
+                line = str(first_trip.get("Line") or "").strip().upper()
+                if (len(trips) != 1 or transfers != 0
+                        or str(first_trip.get("Type", "")).strip().upper() not in ("T", "TRAIN")
+                        or (direct_line and line != direct_line.strip().upper())):
+                    continue
             row = {
                 "trip_number": first_trip.get("Number"),
                 "departure_time": _hhmm(dep_dt),
@@ -304,7 +336,10 @@ def parse_journey(raw: dict) -> list[dict]:
                 "transfers": transfers,
             }
             existing = by_departure.get(dep_dt)
-            if existing is None or transfers < existing["transfers"]:
+            if direct_line is not None:
+                # Two different trains may share a departure, but arrive at different times.
+                by_departure[(dep_dt, str(row["trip_number"]))] = row
+            elif existing is None or transfers < existing["transfers"]:
                 by_departure[dep_dt] = row
     return sorted(by_departure.values(), key=lambda r: r["departure_datetime"] or "")
 

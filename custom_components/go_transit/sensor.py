@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime
-from typing import Any
+from typing import Any, ClassVar
 
 from homeassistant.components.sensor import SensorDeviceClass, SensorEntity
 from homeassistant.config_entries import ConfigEntry
@@ -52,6 +52,8 @@ async def async_setup_entry(
         GoTransitAlertsSensor(coords["alerts"], entry),
         GoTransitConsistSensor(coords["consist"], coords["vehicles"], entry),
         GoTransitGuaranteeSensor(coords["guarantee"], entry),
+        *(GoTransitCommuteSensor(coords["commute"], entry, coords["departures"].line_name, key)
+          for key in COMMUTE_SENSORS),
     ])
 
 
@@ -62,6 +64,70 @@ def _device(entry: ConfigEntry, line_name: str) -> DeviceInfo:
         manufacturer="Metrolinx",
         model=line_name or "GO Transit",
     )
+
+
+COMMUTE_SENSORS = {
+    "smart_commute": ("Smart Commute", "mdi:transit-connection-variant"),
+    "leave_by": ("Leave By", "mdi:clock-start"),
+    "minutes_until_leave": ("Minutes Until Leave", "mdi:timer-outline"),
+    "next_catchable_train": ("Next Catchable Train", "mdi:train"),
+    "fastest_arrival": ("Fastest Arrival", "mdi:clock-check-outline"),
+}
+
+
+class GoTransitCommuteSensor(CoordinatorEntity, SensorEntity):
+    """A human-readable recommendation plus typed automation sensors."""
+
+    _attr_has_entity_name = True
+
+    def __init__(self, coordinator, entry: ConfigEntry, line_name: str, key: str):
+        super().__init__(coordinator)
+        self._key = key
+        self._attr_unique_id = f"{entry.entry_id}_{key}"
+        self._attr_name, self._attr_icon = COMMUTE_SENSORS[key]
+        self._attr_device_info = _device(entry, line_name)
+        if key == "minutes_until_leave":
+            self._attr_device_class = SensorDeviceClass.DURATION
+            self._attr_native_unit_of_measurement = "min"
+        elif key != "smart_commute":
+            self._attr_device_class = SensorDeviceClass.TIMESTAMP
+
+    @property
+    def available(self) -> bool:
+        return super().available and (
+            self._key == "smart_commute" or self.coordinator.data["plan"].best is not None
+        )
+
+    @property
+    def native_value(self):
+        data = self.coordinator.data
+        plan = data["plan"]
+        if self._key == "smart_commute":
+            return data["summary"]
+        if not plan.best:
+            return None
+        return {
+            "leave_by": plan.best.leave_by,
+            "minutes_until_leave": plan.minutes_until_leave,
+            "next_catchable_train": plan.first.departure,
+            "fastest_arrival": plan.best.arrival,
+        }[self._key]
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        data = self.coordinator.data
+        plan = data["plan"]
+        if self._key == "smart_commute":
+            return {
+                "status": plan.status,
+                **data["travel"],
+                "exceptions_checked": data["exceptions_checked"],
+                **(plan.best.attributes() if plan.best else {}),
+                "next_catchable": plan.first.attributes() if plan.first else None,
+                "minutes_saved": plan.minutes_saved,
+            }
+        trip = plan.first if self._key == "next_catchable_train" else plan.best
+        return trip.attributes() if trip else {}
 
 
 class GoTransitNextDepartureSensor(CoordinatorEntity[DepartureCoordinator], SensorEntity):
@@ -166,7 +232,7 @@ class GoTransitStatusSensor(CoordinatorEntity[DepartureCoordinator], SensorEntit
     codes, which are kept as attributes."""
 
     _attr_device_class = SensorDeviceClass.ENUM
-    _attr_options = ["Cancelled", "Delayed", "On time", "Unknown"]
+    _attr_options: ClassVar[list[str]] = ["Cancelled", "Delayed", "On time", "Unknown"]
 
     def __init__(self, coordinator: DepartureCoordinator, entry: ConfigEntry):
         super().__init__(coordinator)

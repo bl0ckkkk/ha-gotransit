@@ -13,10 +13,15 @@ A HACS-compatible custom integration that brings live GO Transit data into Home 
 
 ## What it does
 
-Once installed, the integration creates a **device per monitored route** in Home Assistant, each with nine sensors, a catchable binary sensor, and a live train tracker:
+Once installed, the integration creates a **device per monitored route** in Home Assistant, each with fourteen sensors, a catchable binary sensor, and a live train tracker:
 
 | Sensor | What it shows |
 |--------|--------------|
+| **Smart Commute** | When to leave, which reachable train arrives first and how much time it saves |
+| **Leave By** | Timestamp for leaving for the recommended train |
+| **Minutes Until Leave** | Countdown to the recommended leave time in whole minutes |
+| **Next Catchable Train** | Departure timestamp of the first reachable direct train |
+| **Fastest Arrival** | Arrival timestamp of the recommended train |
 | **Next Departure** | The next train's departure as a timestamp — Home Assistant renders it as the clock time plus a relative "in X minutes" countdown |
 | **Platform** | The boarding platform for your next train (actual track once posted, scheduled otherwise) |
 | **Status** | Human-readable `On time` / `Delayed` / `Cancelled` for your next train |
@@ -32,6 +37,47 @@ Once installed, the integration creates a **device per monitored route** in Home
 You can monitor **multiple routes simultaneously** — just add the integration again for each one. Each entry is fully independent.
 
 ---
+
+## Smart Commute in v1.2
+
+> Leave by 7:08 AM for the 7:42 AM train #1236 from Burlington. Arrive at Union at 8:04 AM. Save 10 min over the next train.
+
+In this example, the 7:12 train arrives at 8:14. You can catch either train. **Next Catchable Train** gives you the 7:12 departure. **Smart Commute**, **Leave By**, **Minutes Until Leave** and **Fastest Arrival** all refer to the 7:42 train. Equal arrival times favour the earlier departure.
+
+To get started, open **Settings → Devices & services → GO Transit → Configure** for each route. Choose a travel sensor reporting minutes or enter a fixed time. Set the time to park, walk and board separately. Existing routes start with zero parking, zero walking and two minutes to board. These settings also apply to the original Catchable sensor.
+
+For the example above, a 25-minute drive, 4 minutes to park, 3 minutes to walk and a 2-minute boarding buffer require 34 minutes. Fractional travel minutes round up. The planner uses the configured fallback if the travel reading is missing, non-numeric, negative or at least 24 hours.
+
+### How the recommendation works
+
+- Compares direct rail trips within the configured line and upcoming departure limit. It excludes known cancellations and trips that skip either station. A connecting itinerary may still appear in Upcoming Departures.
+- Matches boarding predictions by trip number and date. The earlier of the scheduled and predicted departure sets the leave deadline, rounded down to the minute. A delay can clear before you board.
+- Adds a positive boarding delay to the scheduled arrival as a simple estimate. Without a positive delay, the arrival is scheduled. This is a planning aid. Confirm changes with GO before travelling.
+- Recalculates on the clock, travel sensor changes and departure refreshes. It reuses the route's existing feeds. Set Home Assistant to the Toronto time zone for GO local times.
+- The summary reports a missing schedule, paused service, or no reachable train in the current results. The four time sensors become unavailable in those cases. Schedule data older than four minutes is discarded on the next calculation.
+
+The summary's state works as a spoken notification. Its attributes include `status`, `trip_number`, `leave_by`, `departure`, `arrival`, `arrival_source`, `next_catchable`, `minutes_saved`, `travel_source`, `required_minutes` and the three buffers. When the exceptions feed is unavailable, `exceptions_checked` is false and a scheduled train could still be cancelled. Check that flag if your automation requires confirmation.
+
+### Example notification
+
+Replace the example entities and notification action with your route and phone. This example uses a countdown threshold so a traffic change can trigger it even if the countdown skips a minute.
+
+```yaml
+alias: GO commute reminder
+triggers:
+  - trigger: numeric_state
+    entity_id: sensor.go_burlington_union_minutes_until_leave
+    below: 6
+conditions:
+  - condition: state
+    entity_id: sensor.go_burlington_union_smart_commute
+    attribute: status
+    state: ready
+actions:
+  - action: notify.mobile_app_your_phone
+    data:
+      message: "{{ states('sensor.go_burlington_union_smart_commute') }}"
+```
 
 ## How polling works
 
@@ -88,8 +134,11 @@ Enter your OpenMetrolinx API key. The integration will immediately call the GO A
 | **Upcoming departures to fetch** | ❌ | 1–10, default 5 |
 | **Commute window start** | ❌ | HH:MM format, default `05:00` |
 | **Commute window end** | ❌ | HH:MM format, default `10:00` |
-| **Travel time sensor** | ❌ | HA entity ID (e.g. `sensor.commute_time`) whose state is travel minutes to your station. Used by the Catchable sensor |
+| **Travel time sensor** | ❌ | HA entity ID (e.g. `sensor.commute_time`) whose state is travel minutes to your station. Used by Smart Commute and Catchable |
 | **Travel time (fixed)** | ❌ | Fallback travel time in minutes if no sensor is set or it's unavailable. Default `10` |
+| **Time to park** | Optional | Minutes to park, default 0 |
+| **Walk to the platform** | Optional | Minutes from arrival or parking to the platform, default 0 |
+| **Boarding buffer** | Optional | Additional minutes before departure, default 2 |
 | **Service hours start** | ❌ | HH:MM — departure/consist/guarantee coordinators pause before this. Default `05:00` |
 | **Service hours end** | ❌ | HH:MM — same coordinators pause after this. Default `01:30` (overnight window) |
 
@@ -277,7 +326,7 @@ updated_at: "2026-06-20T07:05:00.000"
 ### Catchable (binary sensor)
 **State:** `On` when you can still make the next train from your boarding platform.
 
-Logic: `minutes_to_departure >= travel_minutes + 2 min buffer`. Cancelled trains always return `On` (redirect to next departure). Defaults to `On` when data is missing (fail-open — don't tell someone they've missed a train when uncertain).
+The original binary sensor compares the next reported departure with rounded-up travel time plus the three configured buffers. It retains its legacy behaviour for a cancelled departure or unknown departure time, returning `On` so existing automations can redirect to another train. With no next departure it returns `Off`. Use Next Catchable Train to select a specific reachable service.
 
 **Attributes:**
 ```yaml
@@ -343,7 +392,11 @@ automation:
 
 ---
 
-## Troubleshooting
+## Privacy and troubleshooting
+
+Enter the OpenMetrolinx key only in the integration setup form. The integration sends it as a query parameter to the fixed HTTPS API endpoint and rejects redirects. Keep Home Assistant configuration storage, backups and request traces private. Commute sensors expose route and timing details to anyone who can view their states or history. Avoid sharing those details in public issue reports.
+
+For v1.1.6 and older, avoid posting diagnostic exports or network errors. Older builds could include raw responses, personal route settings and request details. The instructions below apply to the privacy-filtered diagnostics in v1.2.
 
 In Home Assistant, go to **Settings → Devices & Services → GO Transit → ⋮ → Download diagnostics**.
 The JSON file lists each coordinator's update status, last successful request time,
@@ -371,6 +424,10 @@ This integration uses the following OpenMetrolinx endpoints:
 | `GET /api/V1/ServiceUpdate/ServiceGuarantee/{trip}/{date}` | Service guarantee sensor |
 
 ---
+
+## Running the tests
+
+From the repository root, install `requirements_test.txt` and run `python -m pytest -q`. The suite uses simulated schedules, HTTP responses and Home Assistant event callbacks. It requires no live API key.
 
 ## Credits
 

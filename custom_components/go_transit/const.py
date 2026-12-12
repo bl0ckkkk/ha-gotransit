@@ -13,6 +13,10 @@ CONF_COMMUTE_START = "commute_start"
 CONF_COMMUTE_END = "commute_end"
 CONF_TRAVEL_TIME_SENSOR = "travel_time_sensor"
 CONF_TRAVEL_TIME_FIXED = "travel_time_fixed"
+CONF_PARKING = "parking_minutes"
+CONF_WALKING = "walking_minutes"
+CONF_BOARDING = "boarding_minutes"
+BUFFER_DEFAULTS = {CONF_PARKING: 0, CONF_WALKING: 0, CONF_BOARDING: 2}
 CONF_SERVICE_START = "service_start"
 CONF_SERVICE_END = "service_end"
 

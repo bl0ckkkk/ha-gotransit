@@ -1,0 +1,20 @@
+# Local configuration, credentials and diagnostic exports
+.env
+.env.*
+!.env.example
+secrets.*
+*.local.*
+*.pem
+*.key
+.storage/
+home-assistant.log*
+config_entry-go_transit-*.json
+
+# Local development and OS metadata
+.DS_Store
+Thumbs.db
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+.ruff_cache/
