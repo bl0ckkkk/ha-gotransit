@@ -1,0 +1,51 @@
+blueprint:
+  name: "GO Transit · Platform update"
+  description: >-
+    Get the next train's confirmed platform or a reassignment during the route's commute window. Requires GO Transit v1.2 and the Companion app.
+  domain: automation
+  homeassistant:
+    min_version: "2024.10.0"
+  input:
+    route_entity:
+      name: Platform Update
+      description: Select the Platform Update entity for one GO Transit route.
+      selector:
+        entity:
+          filter:
+            - integration: go_transit
+              domain: event
+    phone:
+      name: Notify this phone
+      selector:
+        device:
+          filter:
+            - integration: mobile_app
+mode: single
+max_exceeded: silent
+triggers:
+  - trigger: state
+    entity_id: !input route_entity
+conditions:
+  - condition: template
+    value_template: >-
+      {% set current = trigger.to_state %}
+      {% set previous = trigger.from_state %}
+      {{ current is not none and previous is not none
+         and current.state not in ['unknown', 'unavailable']
+         and previous.state != 'unavailable'
+         and current.state != previous.state
+         and current.attributes.get('commute_active', false)
+         and current.attributes.get('event_type') in ['confirmed', 'changed'] }}
+actions:
+  - domain: mobile_app
+    type: notify
+    device_id: !input phone
+    title: "GO Transit · Platform update"
+    message: >-
+      {% set event = trigger.to_state.attributes %}
+      Train #{{ event.trip_number }}
+      {% if event.event_type == 'changed' %}
+        moved from platform {{ event.previous_platform }} to {{ event.platform }}.
+      {% else %}
+        is confirmed on platform {{ event.platform }}.
+      {% endif %}
