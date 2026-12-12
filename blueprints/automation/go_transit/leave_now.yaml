@@ -1,0 +1,75 @@
+blueprint:
+  name: "GO Transit · Time to leave"
+  description: >-
+    Get the recommended train and backup in the final minute before leaving. Suppress repeat reminders for two hours. Requires GO Transit v1.2 and the Companion app.
+  domain: automation
+  homeassistant:
+    min_version: "2024.10.0"
+  input:
+    route_entity:
+      name: Leave Now
+      description: Select the Leave Now entity for one GO Transit route.
+      selector:
+        entity:
+          filter:
+            - integration: go_transit
+              domain: binary_sensor
+    phone:
+      name: Notify this phone
+      selector:
+        device:
+          filter:
+            - integration: mobile_app
+mode: single
+max_exceeded: silent
+triggers:
+  - trigger: state
+    entity_id: !input route_entity
+    from: "off"
+    to: "on"
+conditions:
+  - condition: template
+    value_template: >-
+      {{ trigger.to_state is not none and trigger.to_state.attributes.get('trip_number')
+         and trigger.to_state.attributes.get('confidence') != 'stale' }}
+actions:
+  - domain: mobile_app
+    type: notify
+    device_id: !input phone
+    title: "🚆 GO Transit · Time to leave"
+    message: |-
+      {% set trip = trigger.to_state.attributes -%}
+      {% macro clock(value) -%}
+        {% set local = as_local(as_datetime(value)) -%}
+        {{ local.strftime('%I:%M %p').lstrip('0') }}{% if trip.get('leave_by') and local.date() > as_local(as_datetime(trip.leave_by)).date() %} tomorrow{% endif %}
+      {%- endmacro -%}
+      {% if trip.get('from_stop') and trip.get('to_stop') -%}
+      Leave by {{ clock(trip.leave_by) }}
+      {% if trip.get('parking_minutes', 0) and trip.get('station_arrival_target') -%}
+      🅿️ Reach the lot · {{ clock(trip.station_arrival_target) }}
+      {% endif -%}
+      {% if trip.get('walking_minutes', 0) and trip.get('walk_start') -%}
+      🚶 Start walking · {{ clock(trip.walk_start) }}
+      {% endif -%}
+      {% if trip.get('boarding_minutes', 0) and trip.get('platform_by') -%}
+      ⏱️ On the platform · {{ clock(trip.platform_by) }}
+      {% endif -%}
+      🚉 {{ trip.from_stop | replace('Station GO', 'Station') }} · {{ clock(trip.departure) }} · #{{ trip.trip_number }}
+      🏙️ {{ trip.to_stop | replace('Station GO', 'Station') }} · {{ clock(trip.arrival) }}
+      {% if trip.get('door_eta') and trip.door_eta != trip.arrival -%}
+      {{ '🏁' if trip.get('final_leg_source') == 'sensor' else '🚶' }} Final arrival · {{ clock(trip.door_eta) }}
+      {% endif -%}
+      {% else -%}
+      {{ trip.summary }}
+      {% endif -%}
+      {% if trip.get('backup') -%}
+      ↪️ Backup · {{ clock(trip.backup.departure) }} · #{{ trip.backup.trip_number }}
+      {% endif -%}
+      {% if trip.get('margin_minutes') is not none -%}
+      {% set margin = trip.margin_minutes -%}
+      {{ (margin | abs | string) ~ ' min late' if margin < 0 else (margin | string) ~ ' min to spare' if margin > 0 else 'Right on target' }}
+      {% endif -%}
+      {% if trip.confidence in ['fallback', 'limited'] -%}
+      Check current traffic and service updates.
+      {% endif %}
+  - delay: "02:00:00"

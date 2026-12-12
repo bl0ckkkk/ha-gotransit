@@ -13,13 +13,25 @@ CONF_COMMUTE_START = "commute_start"
 CONF_COMMUTE_END = "commute_end"
 CONF_TRAVEL_TIME_SENSOR = "travel_time_sensor"
 CONF_TRAVEL_TIME_FIXED = "travel_time_fixed"
+CONF_PARKING = "parking_minutes"
+CONF_WALKING = "walking_minutes"
+CONF_BOARDING = "boarding_minutes"
+BUFFER_DEFAULTS = {CONF_PARKING: 0, CONF_WALKING: 0, CONF_BOARDING: 2}
+WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+COMMUTE_DEFAULTS = {
+    "arrive_by": "",
+    "final_leg_minutes": 0,
+    "final_leg_sensor": "",
+    "commute_days": list(WEEKDAYS),
+    "workday_sensor": "",
+}
 CONF_SERVICE_START = "service_start"
 CONF_SERVICE_END = "service_end"
 
 BASE_URL = "https://api.openmetrolinx.com/OpenDataAPI/api/V1"
 
 # Platforms this integration sets up
-PLATFORMS = ["sensor", "binary_sensor", "device_tracker"]
+PLATFORMS = ["sensor", "binary_sensor", "device_tracker", "event"]
 
 # Poll intervals (seconds)
 INTERVAL_DEPARTURES = 120        # next departure + schedule

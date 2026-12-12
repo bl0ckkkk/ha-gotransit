@@ -1,0 +1,48 @@
+blueprint:
+  name: "GO Transit · Arrival target at risk"
+  description: >-
+    Get a warning when the target becomes unreachable during an active commute. Suppress repeat warnings for one hour. Requires GO Transit v1.2, an Arrive By time and the Companion app.
+  domain: automation
+  homeassistant:
+    min_version: "2024.10.0"
+  input:
+    route_entity:
+      name: Smart Commute
+      description: Select the Smart Commute entity for one GO Transit route.
+      selector:
+        entity:
+          filter:
+            - integration: go_transit
+              domain: sensor
+    phone:
+      name: Notify this phone
+      selector:
+        device:
+          filter:
+            - integration: mobile_app
+mode: single
+max_exceeded: silent
+triggers:
+  - trigger: state
+    entity_id: !input route_entity
+conditions:
+  - condition: template
+    value_template: >-
+      {% set current = trigger.to_state %}
+      {% set previous = trigger.from_state %}
+      {{ current is not none and previous is not none
+         and current.attributes.get('commute_active', false)
+         and current.attributes.get('target_status') in ['late', 'no_match']
+         and (not previous.attributes.get('commute_active', false)
+              or previous.attributes.get('target_status') not in ['late', 'no_match']) }}
+actions:
+  - domain: mobile_app
+    type: notify
+    device_id: !input phone
+    title: "GO Transit · Arrival target at risk"
+    message: >-
+      {% set trip = trigger.to_state.attributes %}
+      Target {{ as_local(as_datetime(trip.arrive_by)).strftime('%I:%M %p').lstrip('0') }}.
+      {{ trigger.to_state.state }}
+      Check for alternate service.
+  - delay: "01:00:00"

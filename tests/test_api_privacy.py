@@ -27,6 +27,9 @@ def integration(monkeypatch):
         def __init_subclass__(cls, *, domain):
             super().__init_subclass__()
 
+        def async_create_entry(self, **result):
+            return result
+
         def async_show_form(self, **result):
             return result
 
@@ -42,7 +45,11 @@ def integration(monkeypatch):
     entries = stub("homeassistant.config_entries", ConfigFlow=ConfigFlow, ConfigEntry=object, OptionsFlow=object)
     sys.modules["homeassistant"].config_entries = entries
     stub("homeassistant.core", HomeAssistant=object, callback=lambda fn: fn)
-    stub("homeassistant.helpers", __path__=[], selector=object)
+    selector = SimpleNamespace(
+        TextSelector=lambda config: config, TextSelectorConfig=dict,
+        TextSelectorType=SimpleNamespace(PASSWORD="password"),
+    )
+    stub("homeassistant.helpers", __path__=[], selector=selector)
     stub("homeassistant.helpers.aiohttp_client", async_get_clientsession=lambda hass: None)
     stub("homeassistant.helpers.update_coordinator", DataUpdateCoordinator=object, UpdateFailed=UpdateFailed)
     stub("homeassistant.data_entry_flow", FlowResult=dict)
@@ -68,7 +75,8 @@ class Session:
         self.body = body
         self.error = error
 
-    def get(self, url, *, params, timeout):
+    def get(self, url, *, params, timeout, allow_redirects):
+        assert allow_redirects is False
         assert params == {"key": SYNTHETIC_KEY}
         return self
 
@@ -87,6 +95,7 @@ class Session:
 @pytest.mark.parametrize(
     ("status", "body", "incoming_error", "expected"),
     [
+        (302, SYNTHETIC_KEY, None, "cannot_connect"),
         (503, SYNTHETIC_KEY, None, "cannot_connect"),
         (200, SYNTHETIC_KEY, None, "cannot_connect"),
         (200, json.dumps({"Metadata": {"ErrorCode": "403", "ErrorMessage": SYNTHETIC_KEY}}), None, "invalid_auth"),
@@ -105,8 +114,19 @@ def test_setup_logs_omit_credentials(integration, monkeypatch, caplog, status, b
     monkeypatch.setattr(integration.http, "ClientSession", lambda: session)
 
     result = asyncio.run(integration.flow.GoTransitConfigFlow().async_step_user({"api_key": SYNTHETIC_KEY}))
+    assert result["data_schema"]["api_key"]["type"] == "password"
     assert result["errors"] == {"base": expected}
     assert SYNTHETIC_KEY not in caplog.text
+
+
+def test_route_creation_saves_buffers_and_legacy_defaults(integration):
+    flow = integration.flow.GoTransitConfigFlow()
+    flow._stops = {"Burlington": "BU", "Union": "UN"}
+    route = {"from_stop": "Burlington", "to_stop": "Union", "parking_minutes": 4}
+    data = asyncio.run(flow.async_step_route(route))["data"]
+    assert data["parking_minutes"] == 4
+    assert data["walking_minutes"] == 0
+    assert data["boarding_minutes"] == 2
 
 
 @pytest.mark.parametrize("transport_error", [False, True])
@@ -134,10 +154,11 @@ def test_diagnostics_only_export_poll_health(integration):
     entry = SimpleNamespace(entry_id="route", data={"api_key": SYNTHETIC_KEY}, options={"route": "Private station"})
 
     report = asyncio.run(integration.diagnostics.async_get_config_entry_diagnostics(hass, entry))
-    assert report == {"coordinators": dict.fromkeys(feeds, {
+    expected = {
         "last_update_success": False,
         "last_successful_request": "2026-11-23T07:00:00-05:00",
         "last_error_type": "RuntimeError",
         "update_interval_seconds": 120,
         "consecutive_failures": 1,
-    })}
+    }
+    assert report == {"coordinators": {feed: expected.copy() for feed in feeds}}

@@ -1,0 +1,44 @@
+blueprint:
+  name: "GO Transit · Schedule data interrupted"
+  description: >-
+    Notify after five minutes without a current schedule. Planned overnight pauses and optional feed outages stay quiet. Requires GO Transit v1.2 and the Companion app.
+  domain: automation
+  homeassistant:
+    min_version: "2024.10.0"
+  input:
+    route_entity:
+      name: API Health
+      description: Select the API Health entity for one GO Transit route.
+      selector:
+        entity:
+          filter:
+            - integration: go_transit
+              domain: sensor
+    phone:
+      name: Notify this phone
+      selector:
+        device:
+          filter:
+            - integration: mobile_app
+mode: single
+max_exceeded: silent
+triggers:
+  - trigger: state
+    entity_id: !input route_entity
+    to:
+      - stale
+      - offline
+    for: "00:05:00"
+conditions:
+  - condition: template
+    value_template: >-
+      {{ trigger.to_state is not none and trigger.to_state.attributes.get('feeds') is not none }}
+actions:
+  - domain: mobile_app
+    type: notify
+    device_id: !input phone
+    title: "GO Transit · Schedule data interrupted"
+    message: >-
+      {{ trigger.to_state.name }} has reported {{ trigger.to_state.state }} for five minutes.
+      Check GO service before relying on a leave time.
+  - delay: "01:00:00"

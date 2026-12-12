@@ -2,7 +2,7 @@
 
 Step 1 — api_key  : Validate key, fetch live stops + lines
 Step 2 — route    : Dynamic dropdowns + commute window
-Options flow      : Adjust max_departures and commute window post-setup
+Options flow      : Adjust schedule, travel and boarding settings post-setup
 """
 from __future__ import annotations
 
@@ -12,35 +12,37 @@ from typing import Any
 
 import aiohttp
 import voluptuous as vol
-
 from homeassistant import config_entries
-from homeassistant.helpers import selector
 from homeassistant.core import callback
 from homeassistant.data_entry_flow import FlowResult
+from homeassistant.helpers import selector
 from homeassistant.util import dt as dt_util
 
 from .const import (
     BASE_URL,
+    BUFFER_DEFAULTS,
+    COMMUTE_DEFAULTS,
     CONF_API_KEY,
     CONF_COMMUTE_END,
     CONF_COMMUTE_START,
-    CONF_SERVICE_END,
-    CONF_SERVICE_START,
-    CONF_TRAVEL_TIME_FIXED,
-    CONF_TRAVEL_TIME_SENSOR,
-    DEFAULT_SERVICE_END,
-    DEFAULT_SERVICE_START,
-    DEFAULT_TRAVEL_TIME_FIXED,
     CONF_FROM_STOP,
     CONF_FROM_STOP_CODE,
     CONF_LINE_CODE,
     CONF_LINE_NAME,
     CONF_MAX_DEPARTURES,
+    CONF_SERVICE_END,
+    CONF_SERVICE_START,
     CONF_TO_STOP,
     CONF_TO_STOP_CODE,
+    CONF_TRAVEL_TIME_FIXED,
+    CONF_TRAVEL_TIME_SENSOR,
     DEFAULT_COMMUTE_END,
     DEFAULT_COMMUTE_START,
+    DEFAULT_SERVICE_END,
+    DEFAULT_SERVICE_START,
+    DEFAULT_TRAVEL_TIME_FIXED,
     DOMAIN,
+    WEEKDAYS,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -56,27 +58,27 @@ class _ApiError(Exception):
 
 async def _api_get(api_key: str, path: str) -> Any:
     url = f"{BASE_URL}/{path}"
-    async with aiohttp.ClientSession() as session:
-        async with session.get(
-            url, params={"key": api_key}, timeout=aiohttp.ClientTimeout(total=15)
-        ) as resp:
-            # Auth failures come back as 401/403
-            if resp.status in (401, 403):
-                raise _AuthError(f"HTTP {resp.status}")
-            if resp.status != 200:
-                raise _ApiError(f"HTTP {resp.status}")
-            try:
-                data = json.loads(await resp.text())
-            except (ValueError, TypeError):
-                raise _ApiError("Invalid JSON response") from None
-            # The API reports errors inside Metadata.ErrorCode even on HTTP 200
-            meta = data.get("Metadata", {}) if isinstance(data, dict) else {}
-            code = str(meta.get("ErrorCode", "200"))
-            if code in ("401", "403"):
-                raise _AuthError(f"API error code {code}")
-            if code == "404":
-                raise _ApiError("API error code 404")
-            return data
+    async with aiohttp.ClientSession() as session, session.get(
+        url, params={"key": api_key}, timeout=aiohttp.ClientTimeout(total=15),
+        allow_redirects=False,
+    ) as resp:
+        # Auth failures come back as 401/403
+        if resp.status in (401, 403):
+            raise _AuthError(f"HTTP {resp.status}")
+        if resp.status != 200:
+            raise _ApiError(f"HTTP {resp.status}")
+        try:
+            data = json.loads(await resp.text())
+        except (ValueError, TypeError):
+            raise _ApiError("Invalid JSON response") from None
+        # The API reports errors inside Metadata.ErrorCode even on HTTP 200
+        meta = data.get("Metadata", {}) if isinstance(data, dict) else {}
+        code = str(meta.get("ErrorCode", "200"))
+        if code in ("401", "403"):
+            raise _AuthError(f"API error code {code}")
+        if code == "404":
+            raise _ApiError("API error code 404")
+        return data
 
 
 async def _fetch_stops(api_key: str) -> dict[str, str]:
@@ -123,13 +125,42 @@ async def _fetch_lines(api_key: str) -> dict[str, str]:
     return dict(sorted(result.items()))
 
 
-def _time_validator(value: str) -> str:
-    """Validate HH:MM format."""
-    try:
-        datetime.strptime(value, "%H:%M")
-        return value
-    except ValueError:
-        raise vol.Invalid("Time must be in HH:MM format (e.g. 05:30)")
+def _buffer_fields(settings):
+    """Use identical limits and defaults in setup and route options."""
+    return {
+        vol.Optional(key, default=settings.get(key, default)): vol.All(
+            int, vol.Range(min=0, max=120)
+        )
+        for key, default in BUFFER_DEFAULTS.items()
+    }
+
+
+def _commute_fields(settings):
+    """Suggested values allow clearing a previously saved optional input."""
+    def optional(key):
+        hint = {"suggested_value": settings[key]} if settings.get(key) else {}
+        return vol.Optional(key, description=hint)
+
+    return {
+        optional("arrive_by"): selector.TimeSelector(),
+        vol.Optional("final_leg_minutes", default=settings.get("final_leg_minutes", 0)):
+            vol.All(int, vol.Range(min=0, max=240)),
+        optional("final_leg_sensor"): selector.EntitySelector(
+            selector.EntitySelectorConfig(domain="sensor")
+        ),
+        vol.Optional("commute_days", default=settings.get("commute_days", list(WEEKDAYS))):
+            selector.SelectSelector(selector.SelectSelectorConfig(
+                options=[{"value": day, "label": day.title()} for day in WEEKDAYS],
+                multiple=True,
+            )),
+        optional("workday_sensor"): selector.EntitySelector(
+            selector.EntitySelectorConfig(domain="binary_sensor")
+        ),
+    }
+
+
+def _commute_options(user_input):
+    return {key: user_input.get(key, default) for key, default in COMMUTE_DEFAULTS.items()}
 
 
 class GoTransitConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
@@ -172,7 +203,11 @@ class GoTransitConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
         return self.async_show_form(
             step_id="user",
-            data_schema=vol.Schema({vol.Required(CONF_API_KEY): str}),
+            data_schema=vol.Schema({
+                vol.Required(CONF_API_KEY): selector.TextSelector(
+                    selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)
+                ),
+            }),
             errors=errors,
             description_placeholders={
                 "register_url": "https://api.openmetrolinx.com/OpenDataAPI/Help/Registration/en"
@@ -211,6 +246,8 @@ class GoTransitConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                         CONF_COMMUTE_END: user_input.get(CONF_COMMUTE_END, DEFAULT_COMMUTE_END),
                         CONF_TRAVEL_TIME_SENSOR: user_input.get(CONF_TRAVEL_TIME_SENSOR, "").strip(),
                         CONF_TRAVEL_TIME_FIXED: user_input.get(CONF_TRAVEL_TIME_FIXED, DEFAULT_TRAVEL_TIME_FIXED),
+                        **{key: user_input.get(key, default) for key, default in BUFFER_DEFAULTS.items()},
+                        **_commute_options(user_input),
                         CONF_SERVICE_START: user_input.get(CONF_SERVICE_START, DEFAULT_SERVICE_START),
                         CONF_SERVICE_END: user_input.get(CONF_SERVICE_END, DEFAULT_SERVICE_END),
                     },
@@ -244,6 +281,8 @@ class GoTransitConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             vol.Optional(CONF_COMMUTE_END, default=DEFAULT_COMMUTE_END): selector.TextSelector(selector.TextSelectorConfig(type=selector.TextSelectorType.TIME)),
             vol.Optional(CONF_TRAVEL_TIME_SENSOR, default=""): str,
             vol.Optional(CONF_TRAVEL_TIME_FIXED, default=DEFAULT_TRAVEL_TIME_FIXED): vol.All(int, vol.Range(min=0, max=120)),
+            **_buffer_fields({}),
+            **_commute_fields({}),
             vol.Optional(CONF_SERVICE_START, default=DEFAULT_SERVICE_START): selector.TextSelector(selector.TextSelectorConfig(type=selector.TextSelectorType.TIME)),
             vol.Optional(CONF_SERVICE_END, default=DEFAULT_SERVICE_END): selector.TextSelector(selector.TextSelectorConfig(type=selector.TextSelectorType.TIME)),
         })
@@ -266,7 +305,9 @@ class GoTransitOptionsFlow(config_entries.OptionsFlow):
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> FlowResult:
         if user_input is not None:
-            return self.async_create_entry(title="", data=user_input)
+            return self.async_create_entry(
+                title="", data={**user_input, **_commute_options(user_input)}
+            )
 
         data = self._config_entry.data
         opts = self._config_entry.options
@@ -294,6 +335,8 @@ class GoTransitOptionsFlow(config_entries.OptionsFlow):
                     CONF_TRAVEL_TIME_FIXED,
                     default=opts.get(CONF_TRAVEL_TIME_FIXED, data.get(CONF_TRAVEL_TIME_FIXED, DEFAULT_TRAVEL_TIME_FIXED)),
                 ): vol.All(int, vol.Range(min=0, max=120)),
+                **_buffer_fields({**data, **opts}),
+                **_commute_fields({**data, **opts}),
                 vol.Optional(
                     CONF_SERVICE_START,
                     default=opts.get(CONF_SERVICE_START, data.get(CONF_SERVICE_START, DEFAULT_SERVICE_START)),
