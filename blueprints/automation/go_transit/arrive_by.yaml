@@ -42,7 +42,7 @@ actions:
     title: "GO Transit · Arrival target at risk"
     message: >-
       {% set trip = trigger.to_state.attributes %}
-      Target {{ as_local(as_datetime(trip.arrive_by)).strftime('%H:%M') }}.
+      Target {{ as_local(as_datetime(trip.arrive_by)).strftime('%I:%M %p').lstrip('0') }}.
       {{ trigger.to_state.state }}
       Check for alternate service.
   - delay: "01:00:00"

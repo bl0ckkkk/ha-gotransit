@@ -120,6 +120,8 @@ def setup_commute(hass, entry, departures, feeds=None):
         )
         return {
             "plan": plan,
+            "from_stop": departures.from_stop_name,
+            "to_stop": departures.to_stop_name,
             "commute_active": active,
             "confidence": confidence,
             "api_health": health,

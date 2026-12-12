@@ -82,6 +82,10 @@ class GoTransitLeaveNowSensor(CoordinatorEntity, BinarySensorEntity):
         plan = data["plan"]
         return {
             "summary": data["summary"],
+            "from_stop": data["from_stop"],
+            "to_stop": data["to_stop"],
+            "final_leg_source": data["travel"]["final_leg_source"],
+            "margin_minutes": plan.margin,
             "confidence": data["confidence"],
             "backup": plan.backup.attributes() if plan.backup else None,
             **(plan.best.attributes() if plan.best else {}),

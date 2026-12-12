@@ -36,15 +36,31 @@ actions:
   - domain: mobile_app
     type: notify
     device_id: !input phone
-    title: "GO Transit · Time to leave"
-    message: >-
-      {% set trip = trigger.to_state.attributes %}
+    title: "🚆 GO Transit · Time to leave"
+    message: |-
+      {% set trip = trigger.to_state.attributes -%}
+      {% macro clock(value) -%}
+        {% set local = as_local(as_datetime(value)) -%}
+        {{ local.strftime('%I:%M %p').lstrip('0') }}{% if trip.get('leave_by') and local.date() > as_local(as_datetime(trip.leave_by)).date() %} tomorrow{% endif %}
+      {%- endmacro -%}
+      {% if trip.get('from_stop') and trip.get('to_stop') -%}
+      Leave by {{ clock(trip.leave_by) }}
+      🚉 {{ trip.from_stop | replace('Station GO', 'Station') }} · {{ clock(trip.departure) }} · #{{ trip.trip_number }}
+      🏙️ {{ trip.to_stop | replace('Station GO', 'Station') }} · {{ clock(trip.arrival) }}
+      {% if trip.get('door_eta') and trip.door_eta != trip.arrival -%}
+      {{ '🏁' if trip.get('final_leg_source') == 'sensor' else '🚶' }} Final arrival · {{ clock(trip.door_eta) }}
+      {% endif -%}
+      {% else -%}
       {{ trip.summary }}
-      {% if trip.get('backup') %}
-        Backup train #{{ trip.backup.trip_number }} departs at
-        {{ as_local(as_datetime(trip.backup.departure)).strftime('%H:%M') }}.
-      {% endif %}
-      {% if trip.confidence in ['fallback', 'limited'] %}
-        Check current traffic and service updates.
+      {% endif -%}
+      {% if trip.get('backup') -%}
+      ↪️ Backup · {{ clock(trip.backup.departure) }} · #{{ trip.backup.trip_number }}
+      {% endif -%}
+      {% if trip.get('margin_minutes') is not none -%}
+      {% set margin = trip.margin_minutes -%}
+      {{ (margin | abs | string) ~ ' min late' if margin < 0 else (margin | string) ~ ' min to spare' if margin > 0 else 'Right on target' }}
+      {% endif -%}
+      {% if trip.confidence in ['fallback', 'limited'] -%}
+      Check current traffic and service updates.
       {% endif %}
   - delay: "02:00:00"

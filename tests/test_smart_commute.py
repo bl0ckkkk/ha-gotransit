@@ -315,6 +315,10 @@ def test_entities_follow_options_traffic_and_clock_without_polling(route):
     assert sensors["am_next_catchable_train"].native_value == NOW.replace(
         hour=7, minute=12
     )
+    reminder = sensors["am_leave_now"].extra_state_attributes
+    assert (reminder["from_stop"], reminder["to_stop"]) == ("Burlington", "Union")
+    assert reminder["final_leg_source"] == "fixed"
+    assert reminder["margin_minutes"] is None
     assert sensors["am_catchable"].is_on
     states["sensor.drive"].state = "35"
     route.listeners["sensor.drive"](None)

@@ -42,7 +42,7 @@ def render(name, attrs, previous=None):
     if test.render(context).strip() != "True":
         return None
     text = env.from_string(document["actions"][0]["message"]).render(context)
-    return " ".join(text.split())
+    return text.strip() if name == "leave_now" else " ".join(text.split())
 
 
 @pytest.mark.parametrize(
@@ -61,7 +61,7 @@ def test_leave_reminder_with_or_without_backup():
     attrs = {"summary": "Leave now.", "confidence": "scheduled", "trip_number": "22"}
     assert render("leave_now", attrs) == "Leave now."
     attrs["backup"] = {"trip_number": "35", "departure": "2026-06-21T07:42:00-04:00"}
-    assert "Backup train #35 departs at 07:42" in render("leave_now", attrs)
+    assert render("leave_now", attrs) == "Leave now.\n↪️ Backup · 7:42 AM · #35"
     assert not render("leave_now", dict(attrs, confidence="stale"))
 
 
@@ -71,7 +71,7 @@ def test_arrival_warning_only_on_transition():
         "target_status": "late",
         "commute_active": True,
     }
-    assert "08:30" in render("arrive_by", late)
+    assert "8:30 AM" in render("arrive_by", late)
     assert not render("arrive_by", late, late)
     assert not render("arrive_by", dict(late, commute_active=False))
     assert not render("arrive_by", dict(late, target_status="on_time"))
@@ -90,3 +90,51 @@ def test_platform_alert_and_api_outage():
     assert not render("platform_update", dict(attrs, commute_active=False))
     assert blueprint("api_health")["triggers"][0]["to"] == ["stale", "offline"]
     assert "five minutes" in render("api_health", {"feeds": {}})
+
+
+def test_leave_now_lines_and_optional_details():
+    trip = {
+        "from_stop": "Burlington GO",
+        "to_stop": "Union Station GO",
+        "trip_number": "1710",
+        "leave_by": "2026-12-12T08:08:00-05:00",
+        "departure": "2026-12-12T08:42:00-05:00",
+        "arrival": "2026-12-12T09:45:00-05:00",
+        "door_eta": "2026-12-12T09:55:00-05:00",
+        "confidence": "live",
+        "backup": {"departure": "2026-12-12T09:12:00-05:00", "trip_number": "1012"},
+    }
+    assert (
+        blueprint("leave_now")["actions"][0]["title"] == "🚆 GO Transit · Time to leave"
+    )
+    assert render("leave_now", trip).splitlines() == [
+        "Leave by 8:08 AM",
+        "🚉 Burlington GO · 8:42 AM · #1710",
+        "🏙️ Union Station · 9:45 AM",
+        "🚶 Final arrival · 9:55 AM",
+        "↪️ Backup · 9:12 AM · #1012",
+    ]
+    trip.update(door_eta=trip["arrival"], backup=None)
+    assert len(render("leave_now", trip).splitlines()) == 3
+    trip.update(confidence="limited", margin_minutes=-3)
+    assert render("leave_now", trip).splitlines()[-2:] == [
+        "3 min late",
+        "Check current traffic and service updates.",
+    ]
+
+
+def test_midnight_and_noon_use_unambiguous_local_times():
+    attrs = {
+        "summary": "Leave now.",
+        "confidence": "live",
+        "trip_number": "1",
+        "leave_by": "2026-12-12T23:30:00-05:00",
+        "backup": {"trip_number": "2", "departure": "2026-12-13T00:05:00-05:00"},
+    }
+    assert "12:05 AM tomorrow" in render("leave_now", attrs)
+    warning = {
+        "target_status": "late",
+        "commute_active": True,
+        "arrive_by": "2026-12-12T12:30:00-05:00",
+    }
+    assert "12:30 PM" in render("arrive_by", warning)
