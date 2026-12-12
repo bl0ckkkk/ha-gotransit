@@ -89,7 +89,10 @@ def setup_commute(hass, entry, departures, feeds=None):
         plan = plan_commute(
             data,
             now,
-            travel["required_minutes"],
+            travel["travel_minutes"],
+            parking_minutes=travel["parking_minutes"],
+            walking_minutes=travel["walking_minutes"],
+            boarding_minutes=travel["boarding_minutes"],
             final_minutes=travel["final_leg_minutes"],
             target=target,
         )

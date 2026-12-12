@@ -305,7 +305,7 @@ def test_entities_follow_options_traffic_and_clock_without_polling(route):
     for platform in (route.sensor, route.binary_sensor):
         asyncio.run(platform.async_setup_entry(hass, entry, entities.extend))
     sensors = {entity._attr_unique_id: entity for entity in entities}
-    assert len(sensors) == 21
+    assert len(sensors) == 22
     assert "synthetic-test-only" not in repr(commute.data)
     summary = sensors["am_smart_commute"]
     assert summary.extra_state_attributes["required_minutes"] == 36
@@ -319,11 +319,21 @@ def test_entities_follow_options_traffic_and_clock_without_polling(route):
     assert (reminder["from_stop"], reminder["to_stop"]) == ("Burlington", "Union")
     assert reminder["final_leg_source"] == "fixed"
     assert reminder["margin_minutes"] is None
+    station = sensors["am_station_arrival_target"]
+    assert station.native_value == NOW.replace(hour=7, minute=2)
+    assert station.extra_state_attributes["station"] == "Burlington"
+    assert reminder["station_arrival_target"] == station.native_value.isoformat()
+    assert reminder["walk_start"] == NOW.replace(hour=7, minute=6).isoformat()
+    assert reminder["platform_by"] == NOW.replace(hour=7, minute=9).isoformat()
+    assert summary.extra_state_attributes["backup"]["station_arrival_target"] == (
+        NOW.replace(hour=7, minute=32).isoformat()
+    )
     assert sensors["am_catchable"].is_on
     states["sensor.drive"].state = "35"
     route.listeners["sensor.drive"](None)
     assert not sensors["am_catchable"].is_on
     assert "#1236" in summary.native_value
+    assert station.native_value == NOW.replace(hour=7, minute=32)
     states["sensor.drive"].state = "unavailable"
     route.listeners["sensor.drive"](None)
     assert summary.extra_state_attributes["required_minutes"] == 22
@@ -334,6 +344,8 @@ def test_entities_follow_options_traffic_and_clock_without_polling(route):
     route.clock.now += timedelta(minutes=4)
     route.listeners["clock"](None)
     assert not sensors["am_leave_by"].available
+    assert not station.available
+    assert station.extra_state_attributes == {}
     assert summary.native_value == "Schedule unavailable"
     assert commute.data["plan"].best is None
     for unsubscribe in cleanup:
@@ -494,3 +506,55 @@ def test_platform_posts_reassignments_and_trip_rollover(route):
     dep.update(is_cancelled=True, actual_platform="4")
     event._observe()
     assert len(events) == 2
+
+
+@pytest.mark.parametrize(
+    ("drive", "leave_minute"), [(22, 11), (24.7, 8), (25, 8), (30, 3), (35, 58)]
+)
+def test_station_target_independent_of_traffic(route, drive, leave_minute):
+    data = {
+        "direct_trains": [
+            {
+                "trip_number": "A",
+                "departure_datetime": "2026-06-21 06:41:00",
+                "arrival_datetime": "2026-06-21 07:40:00",
+            }
+        ]
+    }
+    plan = route.commute.plan_commute(
+        data,
+        NOW.replace(hour=5),
+        drive,
+        parking_minutes=2,
+        walking_minutes=4,
+        boarding_minutes=2,
+    )
+    trip = plan.best
+    assert trip.leave_by == NOW.replace(
+        hour=5 if drive == 35 else 6, minute=leave_minute
+    )
+    assert trip.station_arrival_target == NOW.replace(minute=33)
+    assert trip.walk_start == NOW.replace(minute=35)
+    assert trip.platform_by == NOW.replace(minute=39)
+    assert "Reach the lot by 6:33 AM." in plan.summary("BU", "UN", NOW.date())
+
+
+@pytest.mark.parametrize(
+    ("prediction", "station_minute"), [("07:20:00", 4), ("07:11:30", 3)]
+)
+def test_station_buffer_uses_earlier_of_schedule_or_prediction(
+    route, prediction, station_minute
+):
+    data = schedule(route)
+    data["boarding_updates"] = {
+        ("1234", NOW.date()): {"computed": f"2026-06-21 {prediction}"}
+    }
+    plan = route.commute.plan_commute(
+        data, NOW, 25, parking_minutes=2, walking_minutes=4, boarding_minutes=2
+    )
+    assert plan.best.station_arrival_target == NOW.replace(
+        hour=7, minute=station_minute
+    )
+    assert plan.best.leave_by == plan.best.station_arrival_target - timedelta(
+        minutes=25
+    )

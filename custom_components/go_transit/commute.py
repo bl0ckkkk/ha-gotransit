@@ -76,6 +76,9 @@ class Train:
     arrival_source: str
     door_eta: datetime
     has_prediction: bool
+    station_arrival_target: datetime
+    walk_start: datetime
+    platform_by: datetime
 
     def attributes(self) -> dict:
         return {
@@ -84,6 +87,9 @@ class Train:
             "departure": self.departure.isoformat(),
             "arrival": self.arrival.isoformat(),
             "leave_by": self.leave_by.isoformat(),
+            "station_arrival_target": self.station_arrival_target.isoformat(),
+            "walk_start": self.walk_start.isoformat(),
+            "platform_by": self.platform_by.isoformat(),
             "arrival_source": self.arrival_source,
             "door_eta": self.door_eta.isoformat(),
             "has_prediction": self.has_prediction,
@@ -138,9 +144,12 @@ class Plan:
 
         time = "now" if not self.minutes_until_leave else f"by {clock(trip.leave_by)}"
         eta = "around" if trip.arrival_source == "estimated" else "at"
-        text = (
-            f"Leave {time} for the {clock(trip.departure)} train "
-            f"#{trip.number[:16]} from {origin[:42]}. "
+        if trip.station_arrival_target < trip.walk_start:
+            text = f"Leave {time}. Reach the lot by {clock(trip.station_arrival_target)}. Take the"
+        else:
+            text = f"Leave {time} for the"
+        text += (
+            f" {clock(trip.departure)} train #{trip.number[:16]} from {origin[:42]}. "
             f"Arrive at {destination[:42]} {eta} {clock(trip.arrival)}."
         )
         if trip.door_eta != trip.arrival:
@@ -161,8 +170,11 @@ class Plan:
 def plan_commute(
     data: dict,
     now: datetime,
-    required_minutes: int,
+    travel_minutes: float,
     *,
+    parking_minutes: int = 0,
+    walking_minutes: int = 0,
+    boarding_minutes: int = 0,
     final_minutes: int = 0,
     target: datetime | None = None,
 ) -> Plan:
@@ -199,8 +211,12 @@ def plan_commute(
         delay = max(timedelta(0), prediction - start)
         scheduled = start.replace(tzinfo=now.tzinfo)
         departure = prediction.replace(tzinfo=now.tzinfo)
-        deadline = min(scheduled, departure) - timedelta(minutes=required_minutes)
-        deadline = deadline.replace(second=0, microsecond=0)
+        # Work back from the earliest departure. Traffic only affects the drive.
+        boarding = min(scheduled, departure).replace(second=0, microsecond=0)
+        platform_by = boarding - timedelta(minutes=boarding_minutes)
+        walk_start = platform_by - timedelta(minutes=walking_minutes)
+        station_target = walk_start - timedelta(minutes=parking_minutes)
+        deadline = station_target - timedelta(minutes=ceil(travel_minutes))
         if deadline < now or departure <= now:
             continue
         arrival = (end + delay).replace(tzinfo=now.tzinfo)
@@ -214,6 +230,9 @@ def plan_commute(
                 "estimated" if delay else "scheduled",
                 arrival + timedelta(minutes=final_minutes),
                 has_prediction,
+                station_target,
+                walk_start,
+                platform_by,
             )
         )
 

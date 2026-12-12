@@ -138,3 +138,33 @@ def test_midnight_and_noon_use_unambiguous_local_times():
         "arrive_by": "2026-12-12T12:30:00-05:00",
     }
     assert "12:30 PM" in render("arrive_by", warning)
+
+
+def test_station_milestones_are_ordered_and_skip_unused_steps():
+    attrs = {
+        "from_stop": "Burlington GO",
+        "to_stop": "Union Station GO",
+        "confidence": "scheduled",
+        "trip_number": "1234",
+        "leave_by": "2026-06-21T06:08:00-04:00",
+        "station_arrival_target": "2026-06-21T06:33:00-04:00",
+        "walk_start": "2026-06-21T06:35:00-04:00",
+        "platform_by": "2026-06-21T06:39:00-04:00",
+        "departure": "2026-06-21T06:41:00-04:00",
+        "arrival": "2026-06-21T07:40:00-04:00",
+        "parking_minutes": 2,
+        "walking_minutes": 4,
+        "boarding_minutes": 2,
+    }
+    assert render("leave_now", attrs).splitlines() == [
+        "Leave by 6:08 AM",
+        "🅿️ Reach the lot · 6:33 AM",
+        "🚶 Start walking · 6:35 AM",
+        "⏱️ On the platform · 6:39 AM",
+        "🚉 Burlington GO · 6:41 AM · #1234",
+        "🏙️ Union Station · 7:40 AM",
+    ]
+    attrs.update(parking_minutes=0, walking_minutes=0)
+    message = render("leave_now", attrs)
+    assert "Reach the lot" not in message and "Start walking" not in message
+    assert "On the platform" in message

@@ -69,6 +69,7 @@ def _device(entry: ConfigEntry, line_name: str) -> DeviceInfo:
 COMMUTE_SENSORS = {
     "smart_commute": ("Smart Commute", "mdi:transit-connection-variant"),
     "leave_by": ("Leave By", "mdi:clock-start"),
+    "station_arrival_target": ("Station Arrival Target", "mdi:train-clock"),
     "minutes_until_leave": ("Minutes Until Leave", "mdi:timer-outline"),
     "next_catchable_train": ("Next Catchable Train", "mdi:train"),
     "fastest_arrival": ("Fastest Arrival", "mdi:clock-check-outline"),
@@ -108,6 +109,7 @@ class GoTransitCommuteSensor(CoordinatorEntity, SensorEntity):
         return {
             "smart_commute": data["summary"],
             "leave_by": plan.best.leave_by if plan.best else None,
+            "station_arrival_target": plan.best.station_arrival_target if plan.best else None,
             "minutes_until_leave": plan.minutes_until_leave,
             "next_catchable_train": plan.first.departure if plan.first else None,
             "fastest_arrival": plan.fastest.arrival if plan.fastest else None,
@@ -145,6 +147,8 @@ class GoTransitCommuteSensor(CoordinatorEntity, SensorEntity):
                 "backup": plan.backup.attributes() if plan.backup else None,
                 "minutes_saved": plan.minutes_saved,
             }
+        if self._key == "station_arrival_target" and plan.best:
+            return {"station": data["from_stop"], **data["travel"], **plan.best.attributes()}
         trip = {
             "next_catchable_train": plan.first,
             "fastest_arrival": plan.fastest,

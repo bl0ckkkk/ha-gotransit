@@ -45,6 +45,15 @@ actions:
       {%- endmacro -%}
       {% if trip.get('from_stop') and trip.get('to_stop') -%}
       Leave by {{ clock(trip.leave_by) }}
+      {% if trip.get('parking_minutes', 0) and trip.get('station_arrival_target') -%}
+      🅿️ Reach the lot · {{ clock(trip.station_arrival_target) }}
+      {% endif -%}
+      {% if trip.get('walking_minutes', 0) and trip.get('walk_start') -%}
+      🚶 Start walking · {{ clock(trip.walk_start) }}
+      {% endif -%}
+      {% if trip.get('boarding_minutes', 0) and trip.get('platform_by') -%}
+      ⏱️ On the platform · {{ clock(trip.platform_by) }}
+      {% endif -%}
       🚉 {{ trip.from_stop | replace('Station GO', 'Station') }} · {{ clock(trip.departure) }} · #{{ trip.trip_number }}
       🏙️ {{ trip.to_stop | replace('Station GO', 'Station') }} · {{ clock(trip.arrival) }}
       {% if trip.get('door_eta') and trip.door_eta != trip.arrival -%}
