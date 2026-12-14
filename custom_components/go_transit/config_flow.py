@@ -6,7 +6,10 @@ Options flow      : Adjust schedule, travel and boarding settings post-setup
 """
 from __future__ import annotations
 
+import asyncio
+from datetime import timedelta
 import json
+import re
 import logging
 from typing import Any
 
@@ -18,6 +21,7 @@ from homeassistant.data_entry_flow import FlowResult
 from homeassistant.helpers import selector
 from homeassistant.util import dt as dt_util
 
+from . import parsers
 from .const import (
     BASE_URL,
     BUFFER_DEFAULTS,
@@ -42,6 +46,7 @@ from .const import (
     DEFAULT_SERVICE_START,
     DEFAULT_TRAVEL_TIME_FIXED,
     DOMAIN,
+    PREFERRED_DEFAULTS,
     WEEKDAYS,
 )
 
@@ -299,21 +304,87 @@ class GoTransitConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         return GoTransitOptionsFlow(config_entry)
 
 
+async def _departure_choices(settings):
+    """Sample the route at commute start so the picker also works after work."""
+    days = settings.get("preferred_days", settings.get("commute_days", WEEKDAYS))
+    now = dt_util.now()
+    # Sample a weekday and a weekend day when both are enabled. Opening the
+    # options on Sunday should still offer Monday's rush-hour trains.
+    samples = {}
+    for offset in range(7):
+        day = now.date() + timedelta(days=offset)
+        if WEEKDAYS[day.weekday()] in days:
+            samples.setdefault(day.weekday() >= 5, day)
+    start = settings.get(CONF_COMMUTE_START, DEFAULT_COMMUTE_START)
+    times = set()
+    if settings.get("preferred_train"):
+        times.add(settings["preferred_train"])
+
+    async def sample(day):
+        try:
+            async with asyncio.timeout(8):
+                raw = await _api_get(
+                    settings[CONF_API_KEY],
+                    f"Schedule/Journey/{day:%Y%m%d}/{settings[CONF_FROM_STOP_CODE]}"
+                    f"/{settings[CONF_TO_STOP_CODE]}/{start.replace(':', '')[:4]}/40",
+                )
+                rows = parsers.parse_journey(raw, direct_line=settings.get(CONF_LINE_CODE, ""))
+                times.update(row["departure_time"] for row in rows if row["departure_time"])
+        except Exception as err:
+            # Keep every route setting editable during a timetable outage.
+            _LOGGER.debug("Preferred timetable unavailable (%s)", type(err).__name__)
+
+    await asyncio.gather(*(sample(day) for day in samples.values()))
+    return sorted(times)
+
+
+def _preferred_fields(settings, times):
+    days = settings.get("preferred_days", settings.get("commute_days", list(WEEKDAYS)))
+    return {
+        vol.Optional("preferred_train", default=settings.get("preferred_train") or "off"):
+            selector.SelectSelector(selector.SelectSelectorConfig(
+                options=[{"value": "off", "label": "No preference"}]
+                + [{"value": clock, "label": clock} for clock in times],
+                mode=selector.SelectSelectorMode.DROPDOWN,
+                custom_value=True,
+            )),
+        vol.Optional("preferred_days", default=days):
+            selector.SelectSelector(selector.SelectSelectorConfig(
+                options=[{"value": day, "label": day.title()} for day in WEEKDAYS],
+                multiple=True,
+            )),
+        vol.Optional("preferred_reminders", default=settings.get("preferred_reminders", False)): bool,
+        vol.Optional("preferred_disruptions", default=settings.get("preferred_disruptions", False)): bool,
+    }
+
+
 class GoTransitOptionsFlow(config_entries.OptionsFlow):
     def __init__(self, config_entry: config_entries.ConfigEntry) -> None:
         self._config_entry = config_entry
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> FlowResult:
-        if user_input is not None:
-            return self.async_create_entry(
-                title="", data={**user_input, **_commute_options(user_input)}
-            )
-
         data = self._config_entry.data
         opts = self._config_entry.options
+        errors = {}
+        if user_input is not None:
+            clock = (user_input.get("preferred_train") or "").strip()
+            if clock and clock != "off" and not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", clock):
+                errors["preferred_train"] = "invalid_train_time"
+            else:
+                preferred = {**PREFERRED_DEFAULTS, **user_input}
+                preferred["preferred_train"] = "" if clock == "off" else clock
+                return self.async_create_entry(
+                    title="", data={**preferred, **_commute_options(user_input)}
+                )
+
+        settings = {**data, **opts, **(user_input or {})}
+        times = await _departure_choices({**data, **opts})
+        if errors:
+            opts = settings
 
         return self.async_show_form(
             step_id="init",
+            errors=errors,
             data_schema=vol.Schema({
                 vol.Optional(
                     CONF_MAX_DEPARTURES,
@@ -336,7 +407,8 @@ class GoTransitOptionsFlow(config_entries.OptionsFlow):
                     default=opts.get(CONF_TRAVEL_TIME_FIXED, data.get(CONF_TRAVEL_TIME_FIXED, DEFAULT_TRAVEL_TIME_FIXED)),
                 ): vol.All(int, vol.Range(min=0, max=120)),
                 **_buffer_fields({**data, **opts}),
-                **_commute_fields({**data, **opts}),
+                **_commute_fields(settings),
+                **_preferred_fields(settings, times),
                 vol.Optional(
                     CONF_SERVICE_START,
                     default=opts.get(CONF_SERVICE_START, data.get(CONF_SERVICE_START, DEFAULT_SERVICE_START)),

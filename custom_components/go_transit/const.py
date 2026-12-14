@@ -25,6 +25,12 @@ COMMUTE_DEFAULTS = {
     "commute_days": list(WEEKDAYS),
     "workday_sensor": "",
 }
+PREFERRED_DEFAULTS = {
+    "preferred_train": "",
+    "preferred_days": list(WEEKDAYS),
+    "preferred_reminders": False,
+    "preferred_disruptions": False,
+}
 CONF_SERVICE_START = "service_start"
 CONF_SERVICE_END = "service_end"
 

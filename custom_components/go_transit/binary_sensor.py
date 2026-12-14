@@ -79,14 +79,15 @@ class GoTransitLeaveNowSensor(CoordinatorEntity, BinarySensorEntity):
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         data = self.coordinator.data
-        plan = data["plan"]
+        plan = data["reminder"]
         return {
-            "summary": data["summary"],
+            "source": data["reminder_source"],
+            "summary": data["reminder_summary"],
             "from_stop": data["from_stop"],
             "to_stop": data["to_stop"],
             **data["travel"],
             "margin_minutes": plan.margin,
-            "confidence": data["confidence"],
+            "confidence": data["reminder_confidence"],
             "backup": plan.backup.attributes() if plan.backup else None,
             **(plan.best.attributes() if plan.best else {}),
         }

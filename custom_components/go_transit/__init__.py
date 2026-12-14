@@ -25,6 +25,7 @@ from .const import (
     DEFAULT_SERVICE_START,
     DOMAIN,
     PLATFORMS,
+    WEEKDAYS,
 )
 from .coordinator import (
     AlertCoordinator,
@@ -67,6 +68,8 @@ def _build_coordinators(hass: HomeAssistant, entry: ConfigEntry) -> dict:
         CONF_SERVICE_END, entry.data.get(CONF_SERVICE_END, DEFAULT_SERVICE_END)
     )
     dep = DepartureCoordinator(**kwargs)
+    dep.preferred_train = entry.options.get("preferred_train", "")
+    dep.preferred_days = entry.options.get("preferred_days", WEEKDAYS)
     coords = {
         "departures": dep,
         "vehicles": VehicleCoordinator(**kwargs),

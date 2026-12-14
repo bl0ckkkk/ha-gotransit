@@ -22,8 +22,11 @@ from .const import (
     CONF_TRAVEL_TIME_FIXED,
     CONF_TRAVEL_TIME_SENSOR,
     DEFAULT_TRAVEL_TIME_FIXED,
+    PREFERRED_DEFAULTS,
+    WEEKDAYS,
 )
 from .health import health_report
+from .preferred import plan_preferred, preferred_time
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -41,7 +44,7 @@ def setup_commute(hass, entry, departures, feeds=None):
     """Listen to this route, its travel sensor and the clock until entry unload."""
     settings = {
         key: entry.options.get(key, entry.data.get(key, default))
-        for key, default in {**BUFFER_DEFAULTS, **COMMUTE_DEFAULTS}.items()
+        for key, default in {**BUFFER_DEFAULTS, **COMMUTE_DEFAULTS, **PREFERRED_DEFAULTS}.items()
     }
     settings[CONF_TRAVEL_TIME_FIXED] = entry.options.get(
         CONF_TRAVEL_TIME_FIXED,
@@ -96,18 +99,44 @@ def setup_commute(hass, entry, departures, feeds=None):
             final_minutes=travel["final_leg_minutes"],
             target=target,
         )
-        if health == "stale" or stale_drive or stale_final:
-            confidence = "stale"
-        elif not plan.best:
-            confidence = "offline" if plan.status == "unavailable" else plan.status
-        elif (sensor and travel["travel_source"] == "fixed") or (
-            final_sensor and travel["final_leg_source"] == "fixed"
-        ):
-            confidence = "fallback"
-        elif "excluded_trips" not in data:
-            confidence = "limited"
-        else:
-            confidence = "live" if plan.best.has_prediction else "scheduled"
+
+        def confidence_for(choice):
+            if health == "stale" or stale_drive or stale_final:
+                return "stale"
+            if not choice.best:
+                return "offline" if choice.status == "unavailable" else choice.status
+            if (sensor and travel["travel_source"] == "fixed") or (
+                final_sensor and travel["final_leg_source"] == "fixed"
+            ):
+                return "fallback"
+            if "excluded_trips" not in data:
+                return "limited"
+            return "live" if choice.best.has_prediction else "scheduled"
+
+        scheduled = preferred_time(
+            now, settings["preferred_train"], departures.commute_start, departures.commute_end
+        )
+        preferred = plan_preferred(data, now, scheduled, settings["preferred_days"], travel)
+        # Active days follow the departure date, including overnight routes.
+        preferred_window, _ = commute_window(
+            now, {**settings, "commute_days": WEEKDAYS, "arrive_by": ""},
+            workday.state if workday else None,
+            departures.commute_start, departures.commute_end,
+        )
+        preferred_active = preferred_window and preferred.status not in (
+            "disabled", "off_day", "pending", "paused", "unavailable"
+        )
+        use_preferred = bool(scheduled and settings["preferred_reminders"])
+        preferred_plan = preferred.reminder(now, target)
+        reminder = preferred_plan if use_preferred else plan
+        confidence = confidence_for(plan)
+        reminder_confidence = confidence_for(reminder) if use_preferred else confidence
+        summary_args = (departures.from_stop_name, departures.to_stop_name, now.date())
+        summary = plan.summary(*summary_args)
+        alert = bool(
+            preferred_active and settings["preferred_disruptions"]
+            and not stale_drive and not stale_final and scheduled > now
+        )
         dep = data.get("next_departure") or {}
         when = (
             dep.get("computed_datetime")
@@ -127,17 +156,22 @@ def setup_commute(hass, entry, departures, feeds=None):
             "to_stop": departures.to_stop_name,
             "commute_active": active,
             "confidence": confidence,
+            "preferred": preferred,
+            "preferred_alerts": alert,
+            "preferred_catchable": bool(preferred_plan.best),
+            "reminder": reminder,
+            "reminder_source": "preferred" if use_preferred else "smart_commute",
+            "reminder_confidence": reminder_confidence,
+            "reminder_summary": reminder.summary(*summary_args) if use_preferred else summary,
             "api_health": health,
             "feed_status": report,
             "leave_now": bool(
-                active
-                and plan.best
-                and plan.minutes_until_leave <= 1
-                and confidence != "stale"
+                (preferred_active if use_preferred else active)
+                and reminder.best
+                and reminder.minutes_until_leave <= 1
+                and reminder_confidence != "stale"
             ),
-            "summary": plan.summary(
-                departures.from_stop_name, departures.to_stop_name, now.date()
-            ),
+            "summary": summary,
             "travel": travel,
             "exceptions_checked": "excluded_trips" in data,
             "catchable": catchable,

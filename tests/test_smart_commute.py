@@ -99,6 +99,7 @@ def route(monkeypatch):
         "commute",
         "coordinator",
         "smart_commute",
+        "preferred",
         "sensor",
         "binary_sensor",
         "event",
@@ -305,7 +306,9 @@ def test_entities_follow_options_traffic_and_clock_without_polling(route):
     for platform in (route.sensor, route.binary_sensor):
         asyncio.run(platform.async_setup_entry(hass, entry, entities.extend))
     sensors = {entity._attr_unique_id: entity for entity in entities}
-    assert len(sensors) == 22
+    assert len(sensors) == 27
+    assert sensors["am_preferred_train_status"].native_value == "disabled"
+    assert not sensors["am_preferred_train"].available
     assert "synthetic-test-only" not in repr(commute.data)
     summary = sensors["am_smart_commute"]
     assert summary.extra_state_attributes["required_minutes"] == 36
@@ -558,3 +561,217 @@ def test_station_buffer_uses_earlier_of_schedule_or_prediction(
     assert plan.best.leave_by == plan.best.station_arrival_target - timedelta(
         minutes=25
     )
+
+
+def preferred_route(route, coord, **options):
+    entry = SimpleNamespace(
+        entry_id="test", title="Route", data={}, async_on_unload=lambda fn: None,
+        options={"preferred_train": "07:42", "preferred_reminders": True,
+                 "preferred_disruptions": True, "travel_time_fixed": 39, **options},
+    )
+    hass = SimpleNamespace(states={})
+    snapshot = route.smart_commute.setup_commute(hass, entry, coord)
+    leave = route.binary_sensor.GoTransitLeaveNowSensor(snapshot, "Line", entry)
+
+    def sensor(key):
+        return route.sensor.GoTransitCommuteSensor(snapshot, entry, "Line", key)
+
+    return snapshot, leave, sensor
+
+
+def test_normal_train_keeps_earlier_smart_recommendation_independent(route):
+    coord = poll(route, fx.EXCEPTIONS_NONE)
+    snapshot, leave, sensor = preferred_route(route, coord)
+    assert snapshot.data["plan"].best.number == "1234"
+    assert snapshot.data["plan"].minutes_until_leave == 1
+    assert not leave.is_on
+    assert sensor("preferred_train").native_value == NOW.replace(hour=7, minute=42)
+    assert sensor("preferred_leave_by").native_value == NOW.replace(hour=7, minute=1)
+    assert sensor("leave_by").native_value == NOW.replace(minute=31)
+    assert leave.extra_state_attributes["source"] == "preferred"
+    assert leave.extra_state_attributes["trip_number"] == "1236"
+    assert "#1236" in leave.extra_state_attributes["summary"]
+    route.clock.now = NOW.replace(hour=7, minute=0)
+    coord.data["updated_at"] = route.clock.now.isoformat()
+    route.listeners["clock"]()
+    assert leave.is_on
+    route.clock.now += timedelta(minutes=1, seconds=1)
+    route.listeners["clock"]()
+    assert not leave.is_on
+    assert not sensor("preferred_leave_by").available
+    assert not sensor("preferred_train_status").extra_state_attributes["catchable"]
+
+
+def test_smart_reminders_still_available_and_preference_can_be_cleared(route):
+    coord = poll(route, fx.EXCEPTIONS_NONE)
+    for options in [{"preferred_reminders": False}, {"preferred_train": ""}]:
+        _, leave, sensor = preferred_route(route, coord, **options)
+        assert leave.is_on
+        assert leave.extra_state_attributes["trip_number"] == "1234"
+        assert leave.extra_state_attributes["source"] == "smart_commute"
+        assert sensor("preferred_train").available == ("preferred_train" not in options)
+
+
+def test_preferred_live_platform_uses_today_and_keeps_safe_departure(route):
+    coord = poll(route, fx.EXCEPTIONS_NONE)
+    coord.data["boarding_updates"] = route.parsers.boarding_updates({"NextService": {"Lines": [
+        {"TripNumber": "1236", "ScheduledDepartureTime": "2026-06-21 07:42:00",
+         "ComputedDepartureTime": "2026-06-21 07:50:00", "ActualPlatform": " 12 "},
+        {"TripNumber": "1236", "ScheduledDepartureTime": "2026-06-22 07:42:00",
+         "ActualPlatform": "1", "IsCancelled": True},
+    ]}})
+    _, leave, sensor = preferred_route(route, coord)
+    assert sensor("preferred_train_status").native_value == "delayed"
+    assert sensor("preferred_train_platform").native_value == "12"
+    assert sensor("preferred_leave_by").native_value == NOW.replace(hour=7, minute=1)
+    attrs = sensor("preferred_train_status").extra_state_attributes
+    assert attrs["delay_minutes"] == 8 and attrs["alerts_enabled"]
+    assert attrs["arrival"].startswith("2026-06-21T08:50")
+    assert leave.extra_state_attributes["confidence"] == "live"
+    assert sensor("commute_confidence").native_value == "scheduled"
+    coord.data["direct_trains"][1]["trip_number"] = "reassigned"
+    route.listeners["schedule"]()
+    assert sensor("preferred_train_status").native_value == "scheduled"
+    assert not sensor("preferred_train_platform").available
+    assert leave.extra_state_attributes["trip_number"] == "reassigned"
+
+
+@pytest.mark.parametrize("exceptions", [fx.EXCEPTIONS_CANCELLED, fx.EXCEPTIONS_STOP_SKIPPED])
+def test_cancelled_or_skipped_train_suggests_reachable_backup(route, exceptions):
+    coord = poll(route, exceptions)
+    snap, leave, sensor = preferred_route(route, coord, preferred_train="07:12")
+    assert snap.data["plan"].best.number == "1236"
+    assert not leave.is_on and not sensor("preferred_leave_by").available
+    status = sensor("preferred_train_status")
+    assert status.native_value == "cancelled"
+    assert status.extra_state_attributes["backup"]["trip_number"] == "1236"
+    assert sensor("preferred_backup_train").native_value == NOW.replace(hour=7, minute=42)
+    coord.data["excluded_trips"].add("1236")
+    route.listeners["schedule"]()
+    assert not sensor("preferred_backup_train").available
+
+
+@pytest.mark.parametrize("settings", [
+    {"preferred_days": ["mon"]}, {"workday_sensor": "binary_sensor.off"},
+    {"preferred_days": []}, {"preferred_disruptions": False, "travel_time_fixed": 1},
+])
+def test_preferred_reminder_and_alert_gates(route, settings):
+    coord = poll(route, fx.EXCEPTIONS_NONE)
+    _, leave, sensor = preferred_route(route, coord, preferred_train="07:12", **settings)
+    assert not leave.is_on
+    assert not sensor("preferred_train_status").extra_state_attributes["alerts_enabled"]
+
+
+def test_preferred_does_not_swap_in_nearest_train_or_rely_on_stale_data(route):
+    coord = poll(route, fx.EXCEPTIONS_NONE)
+    _, leave, sensor = preferred_route(route, coord, preferred_train="07:13")
+    status = sensor("preferred_train_status")
+    assert status.native_value == "no_match"
+    assert not leave.is_on and not sensor("preferred_train").available
+    assert status.extra_state_attributes["backup"]["trip_number"] == "1236"
+    route.clock.now += timedelta(minutes=5)
+    route.listeners["clock"]()
+    assert status.native_value == "unavailable"
+    assert not status.extra_state_attributes["alerts_enabled"]
+    coord.data["service_paused"] = True
+    route.listeners["schedule"]()
+    assert status.native_value == "paused"
+
+
+def test_evening_and_overnight_match_local_departure_date(route):
+    coord = poll(route, fx.EXCEPTIONS_NONE)
+    coord.commute_start, coord.commute_end = "15:00", "20:00"
+    route.clock.now = NOW.replace(hour=16, minute=5)
+    coord.data.update(updated_at=route.clock.now.isoformat(), direct_trains=[
+        {"trip_number": "pm", "departure_datetime": "2026-06-21 16:47:00",
+         "arrival_datetime": "2026-06-21 17:52:00"},
+    ])
+    _, leave, sensor = preferred_route(route, coord, preferred_train="16:47")
+    assert leave.is_on and leave.extra_state_attributes["trip_number"] == "pm"
+    route.clock.now = NOW.replace(hour=23)
+    coord.commute_start, coord.commute_end = "22:00", "02:00"
+    coord.data.update(updated_at=route.clock.now.isoformat(), direct_trains=[
+        {"trip_number": "night", "departure_datetime": "2026-06-22 00:12:00",
+         "arrival_datetime": "2026-06-22 01:10:00"},
+    ])
+    _, leave, sensor = preferred_route(
+        route, coord, preferred_train="00:12", preferred_days=["mon"]
+    )
+    assert leave.is_on and sensor("preferred_train").native_value.day == 22
+
+
+def test_focused_lookup_beyond_cap_preserves_smart_list_and_checks_stops(route):
+    coord = poll(route, fx.EXCEPTIONS_NONE)
+    coord.max_departures = 1
+    coord.preferred_train = "07:42"
+    paths = []
+    short = deepcopy(fx.JOURNEY_ALL)
+    short["SchJourneys"][0]["Services"].pop()
+
+    async def fetch(path):
+        paths.append(path)
+        if path.startswith("Stop/"):
+            return fx.NEXT_SERVICE_NORMAL
+        if path.startswith("ServiceUpdate/"):
+            return {"Trip": {"TripNumber": "1236", "Stop": {"Code": "UN", "IsStopping": False}}}
+        if "/0741/" in path:
+            return fx.JOURNEY_ALL
+        return short
+
+    coord._get = fetch
+    coord.data = asyncio.run(coord._async_update_data())
+    assert paths[2] == "Schedule/Journey/20260621/BU/UN/0741/24"
+    assert len(coord.data["direct_trains"]) == len(coord.data["departures"]) == 1
+    assert len(coord.data["preferred_rows"]) == 2
+    snapshot, _, sensor = preferred_route(route, coord)
+    assert sensor("preferred_train_status").native_value == "cancelled"
+    assert snapshot.data["plan"].best.number == "1234"
+    assert not snapshot.data["plan"].backup
+    paths.clear()
+    coord.preferred_train = "07:12"
+    asyncio.run(coord._async_update_data())
+    assert len(paths) == 3
+
+
+def test_wait_for_window_and_isolate_focused_schedule_failure(route, caplog):
+    coord = poll(route, fx.EXCEPTIONS_NONE)
+    coord.preferred_train = "09:30"
+    coord.commute_start = "07:00"
+    original_fetch = coord._get
+    paths = []
+
+    async def fetch(path):
+        paths.append(path)
+        if "/0929/" in path:
+            raise RuntimeError("synthetic-secret")
+        return await original_fetch(path)
+
+    coord._get = fetch
+    coord.data = asyncio.run(coord._async_update_data())
+    snapshot, leave, sensor = preferred_route(route, coord, preferred_train="09:30")
+    status = sensor("preferred_train_status")
+    assert len(paths) == 3 and status.native_value == "pending"
+    coord.commute_start = "06:30"
+    route.listeners["clock"]()
+    assert not status.extra_state_attributes["alerts_enabled"]
+    coord.data = asyncio.run(coord._async_update_data())
+    route.listeners["schedule"]()
+    assert len(paths) == 7 and status.native_value == "unavailable"
+    assert not leave.is_on and not status.extra_state_attributes["alerts_enabled"]
+    assert snapshot.data["plan"].best.number == "1234"
+    assert "synthetic-secret" not in caplog.text
+
+
+def test_missed_departure_does_not_trigger_another_leave_alert(route):
+    coord = poll(route, fx.EXCEPTIONS_NONE)
+    snapshot, leave, sensor = preferred_route(
+        route, coord, preferred_train="07:12", travel_time_fixed=26
+    )
+    route.clock.now = NOW.replace(hour=7, minute=13)
+    coord.data.update(updated_at=route.clock.now.isoformat())
+    coord.data["direct_trains"].pop(0)
+    route.listeners["schedule"]()
+    assert snapshot.data["plan"].minutes_until_leave == 1
+    assert sensor("preferred_train_status").native_value == "missed"
+    assert not leave.is_on
+    assert sensor("preferred_backup_train").native_value == NOW.replace(hour=7, minute=42)
