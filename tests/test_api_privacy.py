@@ -162,3 +162,90 @@ def test_diagnostics_only_export_poll_health(integration):
         "consecutive_failures": 1,
     }
     assert report == {"coordinators": {feed: expected.copy() for feed in feeds}}
+
+
+def test_preferred_picker_fetches_route_schedules_and_preserves_selection(integration, monkeypatch):
+    from datetime import datetime
+    from tests import fixtures as fx
+
+    flow = integration.flow
+    flow.dt_util.now = lambda: datetime(2026, 6, 21, 20)
+    calls = []
+
+    async def fetch(key, path):
+        assert key == SYNTHETIC_KEY
+        calls.append(path)
+        return fx.JOURNEY_ALL
+
+    monkeypatch.setattr(flow, "_api_get", fetch)
+    settings = {
+        "api_key": SYNTHETIC_KEY, "from_stop_code": "BU", "to_stop_code": "UN",
+        "line_code": "LW", "commute_start": "05:30", "preferred_train": "06:41",
+    }
+    assert asyncio.run(flow._departure_choices(settings)) == ["06:41", "07:12", "07:42"]
+    assert sorted(calls) == [
+        "Schedule/Journey/20260621/BU/UN/0530/40",
+        "Schedule/Journey/20260622/BU/UN/0530/40",
+    ]
+    calls.clear()
+    settings.update(line_code="LE", preferred_days=["mon"])
+    assert asyncio.run(flow._departure_choices(settings)) == ["06:41"]
+    assert calls == ["Schedule/Journey/20260622/BU/UN/0530/40"]
+
+
+def test_options_round_trip_and_picker_outage(integration, caplog, monkeypatch):
+    from datetime import datetime
+
+    flow = integration.flow
+    flow.dt_util.now = lambda: datetime(2026, 6, 21, 20)
+    flow.vol.Optional = lambda key, **kwargs: key
+    flow.vol.All = lambda *validators: validators
+    flow.vol.Range = dict
+    flow.selector.TextSelectorType.TIME = "time"
+    flow.selector.SelectSelectorMode = SimpleNamespace(DROPDOWN="dropdown")
+    flow.selector.SelectSelector = lambda config: config
+    flow.selector.SelectSelectorConfig = dict
+    flow.selector.EntitySelector = lambda config: config
+    flow.selector.EntitySelectorConfig = dict
+    flow.selector.TimeSelector = lambda: "time"
+
+    async def outage(*args):
+        raise RuntimeError(SYNTHETIC_KEY)
+
+    monkeypatch.setattr(flow, "_api_get", outage)
+    entry = SimpleNamespace(
+        data={"api_key": SYNTHETIC_KEY, "from_stop_code": "BU", "to_stop_code": "UN"},
+        options={"preferred_train": "07:12"},
+    )
+    options = flow.GoTransitOptionsFlow(entry)
+    options.async_show_form = options.async_create_entry = lambda **result: result
+    caplog.set_level("DEBUG")
+
+    def submit(values=None):
+        return asyncio.run(options.async_step_init(values))
+
+    entry.entry_id = "example"
+    snapshot = SimpleNamespace(data={"override": "", "preferred": SimpleNamespace(suggestion=None)})
+    options.hass = SimpleNamespace(data={"go_transit": {"example": {"commute": snapshot}}})
+    schema = submit()["data_schema"]
+    picker = schema["preferred_train"]
+    assert [opt["value"] for opt in schema["advance_minutes"]["options"]] == ["0", "10", "15", "30"]
+    assert picker["custom_value"] and picker["mode"] == "dropdown"
+    assert [opt["value"] for opt in picker["options"]] == ["off", "07:12"]
+    snapshot.data["preferred"].suggestion = SimpleNamespace(scheduled=datetime(2026, 6, 21, 7, 16))
+    assert submit()["data_schema"]["preferred_train"]["options"][-1] == {
+        "value": "07:16", "label": "07:16 (suggested)"
+    }
+    assert entry.options["preferred_train"] == "07:12"
+    assert submit({"preferred_train": "07:16"})["data"]["preferred_train"] == "07:16"
+    for invalid in ["24:00", "17:60", "08:30:00", "4:30 PM"]:
+        assert submit({"preferred_train": invalid})["errors"] == {
+            "preferred_train": "invalid_train_time"
+        }
+    submitted = {"preferred_train": "16:47", "preferred_days": ["thu", "fri"],
+                 "preferred_disruptions": True, "preferred_reminders": True,
+                 "arrive_by": "19:00", "parking_minutes": 4}
+    data = submit(submitted)["data"]
+    assert all(data[k] == v for k, v in submitted.items())
+    assert submit({"preferred_train": "off"})["data"]["preferred_train"] == ""
+    assert SYNTHETIC_KEY not in caplog.text and "api_key" not in data

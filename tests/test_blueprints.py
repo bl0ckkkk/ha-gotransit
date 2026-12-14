@@ -46,7 +46,7 @@ def render(name, attrs, previous=None):
 
 
 @pytest.mark.parametrize(
-    "name", ["leave_now", "arrive_by", "platform_update", "api_health"]
+    "name", ["leave_now", "arrive_by", "platform_update", "api_health", "preferred_disruption", "advance_reminder"]
 )
 def test_route_and_phone_are_selected_by_user(name):
     doc = blueprint(name)
@@ -168,3 +168,56 @@ def test_station_milestones_are_ordered_and_skip_unused_steps():
     message = render("leave_now", attrs)
     assert "Reach the lot" not in message and "Start walking" not in message
     assert "On the platform" in message
+
+
+def test_preferred_disruption_transitions_and_routine_leave_deadline():
+    attrs = {
+        "alerts_enabled": True, "status": "delayed", "delay_minutes": 8,
+        "catchable": True, "from_stop": "Union", "to_stop": "Burlington",
+        "scheduled_departure": "2026-06-21T16:47:00-04:00",
+        "leave_by": "2026-06-21T16:30:00-04:00",
+        "backup": {"trip_number": "5", "departure": "2026-06-21T17:15:00-04:00",
+                   "leave_by": "2026-06-21T16:58:00-04:00"},
+    }
+    name = "preferred_disruption"
+    message = render(name, attrs)
+    assert "4:47 PM is 8 min late" in message and "Backup 5:15 PM (#5)" in message
+    assert not render(name, attrs, attrs)
+    assert not render(name, dict(attrs, alerts_enabled=False))
+    cancelled = dict(attrs, status="cancelled", catchable=False, backup=None)
+    assert "cancelled" in render(name, cancelled, attrs)
+    assert "Check GO" in render(name, cancelled, attrs)
+    assert not render(name, dict(attrs, catchable=False), attrs)
+    lost = dict(attrs, catchable=False, leave_by="2026-06-21T16:15:00-04:00")
+    assert "no longer reachable" in render(name, lost, attrs)
+
+
+def test_advance_phone_message_honours_threshold_and_freshness():
+    attrs = {
+        "advance_minutes": 15, "minutes_until_leave": 12, "confidence": "scheduled",
+        "trip_number": "1234", "from_stop": "Burlington", "to_stop": "Union",
+        "leave_by": "2026-06-21T06:31:00-04:00", "departure": "2026-06-21T07:12:00-04:00",
+    }
+    assert render("advance_reminder", attrs) == (
+        "Leave in 12 minutes, by 6:31 AM. Burlington to Union at 7:12 AM (#1234)."
+    )
+    for minutes in (16, 1, 0):
+        assert not render("advance_reminder", dict(attrs, minutes_until_leave=minutes))
+    assert not render("advance_reminder", dict(attrs, confidence="stale"))
+
+
+def test_timetable_change_gives_actionable_suggestion_once():
+    attrs = {
+        "status": "no_match", "alerts_enabled": True,
+        "from_stop": "Burlington", "to_stop": "Union",
+        "scheduled_departure": "2026-06-21T07:12:00-04:00",
+        "suggested_departure": "2026-06-21T07:17:00-04:00",
+        "suggested_leave_by": "2026-06-21T06:35:00-04:00",
+    }
+    message = render("preferred_disruption", attrs)
+    assert "Closest option 7:17 AM" in message and "Leave by 6:35 AM" in message
+    assert "Save the suggested time" in message
+    assert not render("preferred_disruption", attrs, attrs)
+    assert "Save the suggested time" not in render(
+        "preferred_disruption", dict(attrs, override_today=True)
+    )

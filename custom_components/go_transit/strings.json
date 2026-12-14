@@ -4,7 +4,9 @@
       "user": {
         "title": "GO Transit — API Key",
         "description": "Enter your OpenMetrolinx API key. Register free at {register_url}",
-        "data": {"api_key": "API Key"}
+        "data": {
+          "api_key": "API Key"
+        }
       },
       "route": {
         "title": "GO Transit — Route & Schedule",
@@ -37,7 +39,9 @@
       "no_stops": "API returned no stops. The key may lack the required permissions.",
       "same_stop": "Boarding and destination stations must be different."
     },
-    "abort": {"already_configured": "This route is already configured."}
+    "abort": {
+      "already_configured": "This route is already configured."
+    }
   },
   "options": {
     "step": {
@@ -58,9 +62,18 @@
           "commute_days": "Days for commute reminders",
           "workday_sensor": "Only remind when this Workday sensor is on (optional)",
           "service_start": "Service hours start (HH:MM)",
-          "service_end": "Service hours end (HH:MM)"
-        }
+          "service_end": "Service hours end (HH:MM)",
+          "preferred_train": "Preferred train (scheduled departure)",
+          "preferred_days": "Days for your preferred train",
+          "preferred_reminders": "Use this train for Leave Now reminders",
+          "preferred_disruptions": "Enable preferred train disruption alerts",
+          "advance_minutes": "Advance reminder before leaving"
+        },
+        "description": "Choose a direct departure or type a 24-hour time (HH:MM). Saving a suggested time changes your usual train. Phone reminders require the corresponding automation blueprints."
       }
+    },
+    "error": {
+      "invalid_train_time": "Enter a time from 00:00 to 23:59 or select No preference."
     }
   }
 }

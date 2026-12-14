@@ -23,7 +23,10 @@ async def async_setup_entry(
 ) -> None:
     coords = hass.data[DOMAIN][entry.entry_id]
     args = (coords["commute"], coords["departures"].line_name, entry)
-    async_add_entities([GoTransitCatchableSensor(*args), GoTransitLeaveNowSensor(*args)])
+    async_add_entities([
+        GoTransitCatchableSensor(*args), GoTransitLeaveNowSensor(*args),
+        GoTransitAdvanceSensor(*args),
+    ])
 
 
 class GoTransitCatchableSensor(CoordinatorEntity, BinarySensorEntity):
@@ -79,14 +82,32 @@ class GoTransitLeaveNowSensor(CoordinatorEntity, BinarySensorEntity):
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         data = self.coordinator.data
-        plan = data["plan"]
+        plan = data["reminder"]
         return {
-            "summary": data["summary"],
+            "source": data["reminder_source"],
+            "minutes_until_leave": plan.minutes_until_leave,
+            "advance_minutes": data["advance_minutes"],
+            "summary": data["reminder_summary"],
             "from_stop": data["from_stop"],
             "to_stop": data["to_stop"],
             **data["travel"],
             "margin_minutes": plan.margin,
-            "confidence": data["confidence"],
+            "confidence": data["reminder_confidence"],
             "backup": plan.backup.attributes() if plan.backup else None,
             **(plan.best.attributes() if plan.best else {}),
         }
+
+
+class GoTransitAdvanceSensor(GoTransitLeaveNowSensor):
+    """Turn on when the leave deadline crosses the configured lead time."""
+
+    _attr_name = "Advance Reminder"
+    _attr_icon = "mdi:bell-clock-outline"
+
+    def __init__(self, coordinator, line_name, entry):
+        super().__init__(coordinator, line_name, entry)
+        self._attr_unique_id = f"{entry.entry_id}_advance_reminder"
+
+    @property
+    def is_on(self):
+        return self.coordinator.data["advance_reminder"]

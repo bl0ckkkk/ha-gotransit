@@ -167,6 +167,57 @@ class Plan:
         return text[:255]
 
 
+def scheduled_trains(
+    rows, data, now, travel_minutes, parking_minutes, walking_minutes,
+    boarding_minutes, final_minutes,
+):
+    """Use identical trip matching and station deadlines for both planners."""
+    updates = data.get("boarding_updates", {})
+    excluded = data.get("excluded_trips", set())
+    for row in rows:
+        number = str(row.get("trip_number") or "").strip()
+        start = _parse_api_time(row.get("departure_datetime"))
+        end = _parse_api_time(row.get("arrival_datetime"))
+        if (
+            not number
+            or not start
+            or not end
+            or start.year == 1900
+            or end <= start
+        ):
+            continue
+        update = updates.get((number, start.date()), {})
+        cancelled = number in excluded or bool(update.get("cancelled"))
+        prediction = _parse_api_time(update.get("computed"))
+        has_prediction = bool(prediction and prediction.year != 1900)
+        if not has_prediction:
+            prediction = start
+        # Carry a positive boarding delay into the estimated arrival only once.
+        delay = max(timedelta(0), prediction - start)
+        scheduled = start.replace(tzinfo=now.tzinfo)
+        departure = prediction.replace(tzinfo=now.tzinfo)
+        # Work back from the earliest departure. Traffic only affects the drive.
+        boarding = min(scheduled, departure).replace(second=0, microsecond=0)
+        platform_by = boarding - timedelta(minutes=boarding_minutes)
+        walk_start = platform_by - timedelta(minutes=walking_minutes)
+        station_target = walk_start - timedelta(minutes=parking_minutes)
+        deadline = station_target - timedelta(minutes=ceil(travel_minutes))
+        arrival = (end + delay).replace(tzinfo=now.tzinfo)
+        yield Train(
+            number,
+            scheduled,
+            departure,
+            arrival,
+            deadline,
+            "estimated" if delay else "scheduled",
+            arrival + timedelta(minutes=final_minutes),
+            has_prediction,
+            station_target,
+            walk_start,
+            platform_by,
+        ), cancelled
+
+
 def plan_commute(
     data: dict,
     now: datetime,
@@ -184,58 +235,14 @@ def plan_commute(
     if "direct_trains" not in data:
         return Plan("unavailable", target=target)
 
-    candidates = []
-    updates = data.get("boarding_updates", {})
-    excluded = data.get("excluded_trips", set())
-    for row in data["direct_trains"]:
-        number = str(row.get("trip_number") or "").strip()
-        start = _parse_api_time(row.get("departure_datetime"))
-        end = _parse_api_time(row.get("arrival_datetime"))
-        if (
-            not number
-            or number in excluded
-            or not start
-            or not end
-            or start.year == 1900
-            or end <= start
-        ):
-            continue
-        update = updates.get((number, start.date()), {})
-        if update.get("cancelled"):
-            continue
-        prediction = _parse_api_time(update.get("computed"))
-        has_prediction = bool(prediction and prediction.year != 1900)
-        if not has_prediction:
-            prediction = start
-        # Carry a positive boarding delay into the estimated arrival only once.
-        delay = max(timedelta(0), prediction - start)
-        scheduled = start.replace(tzinfo=now.tzinfo)
-        departure = prediction.replace(tzinfo=now.tzinfo)
-        # Work back from the earliest departure. Traffic only affects the drive.
-        boarding = min(scheduled, departure).replace(second=0, microsecond=0)
-        platform_by = boarding - timedelta(minutes=boarding_minutes)
-        walk_start = platform_by - timedelta(minutes=walking_minutes)
-        station_target = walk_start - timedelta(minutes=parking_minutes)
-        deadline = station_target - timedelta(minutes=ceil(travel_minutes))
-        if deadline < now or departure <= now:
-            continue
-        arrival = (end + delay).replace(tzinfo=now.tzinfo)
-        candidates.append(
-            Train(
-                number,
-                scheduled,
-                departure,
-                arrival,
-                deadline,
-                "estimated" if delay else "scheduled",
-                arrival + timedelta(minutes=final_minutes),
-                has_prediction,
-                station_target,
-                walk_start,
-                platform_by,
-            )
+    candidates = [
+        train
+        for train, cancelled in scheduled_trains(
+            data["direct_trains"], data, now, travel_minutes, parking_minutes,
+            walking_minutes, boarding_minutes, final_minutes,
         )
-
+        if not cancelled and train.leave_by >= now and train.departure > now
+    ]
     if not candidates:
         return Plan("no_match", target=target)
     first = min(candidates, key=lambda trip: (trip.departure, trip.arrival))

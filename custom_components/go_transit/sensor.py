@@ -67,6 +67,11 @@ def _device(entry: ConfigEntry, line_name: str) -> DeviceInfo:
 
 
 COMMUTE_SENSORS = {
+    "preferred_train": ("Preferred Train", "mdi:train"),
+    "preferred_train_status": ("Preferred Train Status", "mdi:train-alert"),
+    "preferred_train_platform": ("Preferred Train Platform", "mdi:sign-direction"),
+    "preferred_leave_by": ("Preferred Leave By", "mdi:clock-start"),
+    "preferred_backup_train": ("Preferred Backup Train", "mdi:train-variant"),
     "smart_commute": ("Smart Commute", "mdi:transit-connection-variant"),
     "leave_by": ("Leave By", "mdi:clock-start"),
     "station_arrival_target": ("Station Arrival Target", "mdi:train-clock"),
@@ -95,7 +100,10 @@ class GoTransitCommuteSensor(CoordinatorEntity, SensorEntity):
         if key == "minutes_until_leave":
             self._attr_device_class = SensorDeviceClass.DURATION
             self._attr_native_unit_of_measurement = "min"
-        elif key not in ("smart_commute", "api_health", "commute_confidence"):
+        elif key not in (
+            "smart_commute", "api_health", "commute_confidence",
+            "preferred_train_status", "preferred_train_platform",
+        ):
             self._attr_device_class = SensorDeviceClass.TIMESTAMP
 
     @property
@@ -106,7 +114,13 @@ class GoTransitCommuteSensor(CoordinatorEntity, SensorEntity):
     def native_value(self):
         data = self.coordinator.data
         plan = data["plan"]
+        pref = data["preferred"]
         return {
+            "preferred_train": pref.train.scheduled if pref.train else None,
+            "preferred_train_status": pref.status,
+            "preferred_train_platform": pref.platform,
+            "preferred_leave_by": pref.train.leave_by if data["preferred_catchable"] else None,
+            "preferred_backup_train": pref.backup.departure if pref.backup else None,
             "smart_commute": data["summary"],
             "leave_by": plan.best.leave_by if plan.best else None,
             "station_arrival_target": plan.best.station_arrival_target if plan.best else None,
@@ -124,6 +138,26 @@ class GoTransitCommuteSensor(CoordinatorEntity, SensorEntity):
     def extra_state_attributes(self) -> dict[str, Any]:
         data = self.coordinator.data
         plan = data["plan"]
+        if self._key.startswith("preferred_"):
+            pref = data["preferred"]
+            if self._key == "preferred_backup_train":
+                return pref.backup.attributes() if pref.backup else {}
+            return {
+                "from_stop": data["from_stop"],
+                "to_stop": data["to_stop"],
+                "scheduled_departure": pref.scheduled.isoformat() if pref.scheduled else None,
+                "status": pref.status,
+                "alerts_enabled": data["preferred_alerts"],
+                "override_today": bool(data["override"]),
+                "suggested_departure": pref.suggestion.scheduled.isoformat() if pref.suggestion else None,
+                "suggested_leave_by": pref.suggestion.leave_by.isoformat() if pref.suggestion else None,
+                "catchable": data["preferred_catchable"],
+                "platform": pref.platform,
+                "delay_minutes": pref.delay_minutes,
+                "exceptions_checked": data["exceptions_checked"],
+                "backup": pref.backup.attributes() if pref.backup else None,
+                **(pref.train.attributes() if pref.train else {}),
+            }
         if self._key == "api_health":
             return {"feeds": data["feed_status"]}
         if self._key == "commute_confidence":

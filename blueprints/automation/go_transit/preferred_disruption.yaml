@@ -1,0 +1,66 @@
+blueprint:
+  name: "GO Transit · Preferred train disruption"
+  description: >-
+    Select Preferred Train Status and enable disruption alerts in the route options.
+    Get a backup when your usual departure changes or a new leave deadline has
+    already passed. Requires GO Transit v1.3 and the Companion app.
+  domain: automation
+  homeassistant:
+    min_version: "2024.10.0"
+  input:
+    route_entity:
+      name: Preferred Train Status
+      selector:
+        entity:
+          filter:
+            - integration: go_transit
+              domain: sensor
+    phone:
+      name: Notify this phone
+      selector:
+        device:
+          filter:
+            - integration: mobile_app
+mode: single
+triggers:
+  - trigger: state
+    entity_id: !input route_entity
+conditions:
+  - condition: template
+    value_template: >-
+      {% set trip = trigger.to_state.attributes if trigger.to_state else {} %}
+      {% set old = trigger.from_state.attributes if trigger.from_state else {} %}
+      {% set changed = trip.get('status') in ['delayed', 'early', 'cancelled', 'no_match']
+          and (not old.get('alerts_enabled') or trip.status != old.get('status')
+               or trip.scheduled_departure != old.get('scheduled_departure')) %}
+      {% set lost = old.get('catchable') and not trip.get('catchable')
+          and trip.get('leave_by') and old.get('leave_by')
+          and trip.get('scheduled_departure') == old.get('scheduled_departure')
+          and as_datetime(trip.leave_by) < as_datetime(old.leave_by) %}
+      {{ trip.get('alerts_enabled', false) and (changed or lost) }}
+actions:
+  - domain: mobile_app
+    type: notify
+    device_id: !input phone
+    title: "GO Transit · Preferred train update"
+    message: >-
+      {% set trip = trigger.to_state.attributes %}
+      {% macro clock(value) -%}
+        {% set local = as_local(as_datetime(value)) -%}
+        {{ local.strftime('%I:%M %p').lstrip('0') }}{{ ' tomorrow' if local.date() > as_local(as_datetime(trip.scheduled_departure)).date() else '' }}
+      {%- endmacro %}
+      {{ trip.from_stop }} to {{ trip.to_stop }} at {{ clock(trip.scheduled_departure) }}
+      {% if trip.status == 'cancelled' %}is cancelled or skipping a stop.
+      {% elif trip.status == 'no_match' %}is missing from the current timetable.
+      {% elif not trip.catchable %}is no longer reachable if you leave now.
+      {% else %}is {{ trip.delay_minutes | abs }} min {{ 'late' if trip.status == 'delayed' else 'early' }}.
+      Leave by {{ clock(trip.leave_by) }}.
+      {% endif %}
+      {% if trip.get('suggested_departure') %}
+      Closest option {{ clock(trip.suggested_departure) }}.
+      Leave by {{ clock(trip.suggested_leave_by) }}.
+      {% if not trip.get('override_today') %}Save the suggested time in route options to change your routine.{% endif %}
+      {% elif trip.get('backup') %}
+      Backup {{ clock(trip.backup.departure) }} (#{{ trip.backup.trip_number }}).
+      Leave by {{ clock(trip.backup.leave_by) }}.
+      {% else %}Check GO for alternatives.{% endif %}

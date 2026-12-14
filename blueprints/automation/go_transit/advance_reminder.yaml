@@ -1,0 +1,51 @@
+blueprint:
+  name: "GO Transit · Advance reminder"
+  description: >-
+    Choose a lead time in GO Transit route options and select the Advance Reminder
+    entity. Requires GO Transit v1.3 and the Companion app.
+  domain: automation
+  homeassistant:
+    min_version: "2024.10.0"
+  input:
+    route_entity:
+      name: Advance Reminder
+      selector:
+        entity:
+          filter:
+            - integration: go_transit
+              domain: binary_sensor
+    phone:
+      name: Notify this phone
+      selector:
+        device:
+          filter:
+            - integration: mobile_app
+mode: single
+max_exceeded: silent
+triggers:
+  - trigger: state
+    entity_id: !input route_entity
+    from: "off"
+    to: "on"
+conditions:
+  - condition: template
+    value_template: >-
+      {% set trip = trigger.to_state.attributes if trigger.to_state else {} %}
+      {{ trip.get('trip_number') and trip.get('advance_minutes', 0) > 0
+          and 1 < trip.get('minutes_until_leave', 0) <= trip.advance_minutes
+          and trip.get('confidence') != 'stale' }}
+actions:
+  - domain: mobile_app
+    type: notify
+    device_id: !input phone
+    title: "GO Transit · Get ready"
+    message: >-
+      {% set trip = trigger.to_state.attributes %}
+      {% macro clock(value) -%}
+        {{ as_local(as_datetime(value)).strftime('%I:%M %p').lstrip('0') }}
+      {%- endmacro %}
+      Leave in {{ trip.minutes_until_leave }} minutes, by {{ clock(trip.leave_by) }}.
+      {{ trip.from_stop }} to {{ trip.to_stop }} at {{ clock(trip.departure) }}
+      (#{{ trip.trip_number }}).
+      {% if trip.confidence in ['fallback', 'limited'] %}Check traffic and service updates.{% endif %}
+  - delay: "00:30:00"

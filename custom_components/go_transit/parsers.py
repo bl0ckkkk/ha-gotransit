@@ -142,6 +142,8 @@ def boarding_updates(raw: dict) -> dict:
         if number and scheduled:
             updates[number, scheduled.date()] = {
                 "computed": line.get("ComputedDepartureTime"),
+                "platform": str(line.get("ActualPlatform") or "").strip() or None,
+                "delay_minutes": parse_delay(line),
                 "cancelled": (
                     str(line.get("IsCancelled")).lower() == "true"
                     or any(str(line.get(key)).lower() in ("cancelled", "canceled")

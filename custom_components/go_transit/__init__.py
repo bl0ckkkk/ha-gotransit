@@ -25,6 +25,7 @@ from .const import (
     DEFAULT_SERVICE_START,
     DOMAIN,
     PLATFORMS,
+    WEEKDAYS,
 )
 from .coordinator import (
     AlertCoordinator,
@@ -33,6 +34,7 @@ from .coordinator import (
     GuaranteeCoordinator,
     VehicleCoordinator,
 )
+from .daily import DailyChoices
 from .smart_commute import setup_commute
 
 _LOGGER = logging.getLogger(__name__)
@@ -67,6 +69,8 @@ def _build_coordinators(hass: HomeAssistant, entry: ConfigEntry) -> dict:
         CONF_SERVICE_END, entry.data.get(CONF_SERVICE_END, DEFAULT_SERVICE_END)
     )
     dep = DepartureCoordinator(**kwargs)
+    dep.preferred_train = entry.options.get("preferred_train", "")
+    dep.preferred_days = entry.options.get("preferred_days", WEEKDAYS)
     coords = {
         "departures": dep,
         "vehicles": VehicleCoordinator(**kwargs),
@@ -87,6 +91,10 @@ async def _async_update_listener(hass: HomeAssistant, entry: ConfigEntry) -> Non
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     coordinators = _build_coordinators(hass, entry)
+
+    daily = DailyChoices(hass, entry.entry_id)
+    await daily.async_load()
+    coordinators["departures"].daily = daily
 
     # Departures must refresh first — consist + guarantee read its trip number.
     await coordinators["departures"].async_config_entry_first_refresh()
@@ -109,3 +117,8 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     if unload_ok:
         hass.data[DOMAIN].pop(entry.entry_id)
     return unload_ok
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Forget the temporary choices when the route is removed."""
+    await DailyChoices(hass, entry.entry_id).store.async_remove()
