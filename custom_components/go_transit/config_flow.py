@@ -338,13 +338,14 @@ async def _departure_choices(settings):
     return sorted(times)
 
 
-def _preferred_fields(settings, times):
+def _preferred_fields(settings, times, suggestion=None):
     days = settings.get("preferred_days", settings.get("commute_days", list(WEEKDAYS)))
     return {
         vol.Optional("preferred_train", default=settings.get("preferred_train") or "off"):
             selector.SelectSelector(selector.SelectSelectorConfig(
                 options=[{"value": "off", "label": "No preference"}]
-                + [{"value": clock, "label": clock} for clock in times],
+                + [{"value": clock, "label": f"{clock} (suggested)" if clock == suggestion else clock}
+                   for clock in times],
                 mode=selector.SelectSelectorMode.DROPDOWN,
                 custom_value=True,
             )),
@@ -355,6 +356,12 @@ def _preferred_fields(settings, times):
             )),
         vol.Optional("preferred_reminders", default=settings.get("preferred_reminders", False)): bool,
         vol.Optional("preferred_disruptions", default=settings.get("preferred_disruptions", False)): bool,
+        vol.Optional("advance_minutes", default=settings.get("advance_minutes", "0")):
+            selector.SelectSelector(selector.SelectSelectorConfig(
+                options=[{"value": "0", "label": "Off"}]
+                + [{"value": str(n), "label": f"{n} minutes"} for n in (10, 15, 30)],
+                mode=selector.SelectSelectorMode.DROPDOWN,
+            )),
     }
 
 
@@ -379,6 +386,13 @@ class GoTransitOptionsFlow(config_entries.OptionsFlow):
 
         settings = {**data, **opts, **(user_input or {})}
         times = await _departure_choices({**data, **opts})
+        suggestion = None
+        route = self.hass.data.get(DOMAIN, {}).get(self._config_entry.entry_id, {})
+        if route and not route["commute"].data["override"]:
+            candidate = route["commute"].data["preferred"].suggestion
+            if candidate:
+                suggestion = candidate.scheduled.strftime("%H:%M")
+                times = sorted({*times, suggestion})
         if errors:
             opts = settings
 
@@ -408,7 +422,7 @@ class GoTransitOptionsFlow(config_entries.OptionsFlow):
                 ): vol.All(int, vol.Range(min=0, max=120)),
                 **_buffer_fields({**data, **opts}),
                 **_commute_fields(settings),
-                **_preferred_fields(settings, times),
+                **_preferred_fields(settings, times, suggestion),
                 vol.Optional(
                     CONF_SERVICE_START,
                     default=opts.get(CONF_SERVICE_START, data.get(CONF_SERVICE_START, DEFAULT_SERVICE_START)),

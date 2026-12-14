@@ -66,9 +66,10 @@
           "preferred_train": "Preferred train (scheduled departure)",
           "preferred_days": "Days for your preferred train",
           "preferred_reminders": "Use this train for Leave Now reminders",
-          "preferred_disruptions": "Enable preferred train disruption alerts"
+          "preferred_disruptions": "Enable preferred train disruption alerts",
+          "advance_minutes": "Advance reminder before leaving"
         },
-        "description": "Choose a direct departure or type a 24-hour time (HH:MM). Suggestions use the saved commute start. Leave Now and disruption notifications require phone automations."
+        "description": "Choose a direct departure or type a 24-hour time (HH:MM). Saving a suggested time changes your usual train. Phone reminders require the corresponding automation blueprints."
       }
     },
     "error": {

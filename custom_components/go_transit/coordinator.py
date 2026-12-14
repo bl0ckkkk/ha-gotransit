@@ -39,7 +39,7 @@ from .const import (
     INTERVAL_VEHICLES_IDLE,
     WEEKDAYS,
 )
-from .preferred import preferred_time
+from .preferred import preferred_time, route_rows
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -143,28 +143,30 @@ class _GoTransitBase(DataUpdateCoordinator):
 class DepartureCoordinator(_GoTransitBase):
     preferred_train = ""
     preferred_days = WEEKDAYS
+    daily = None
 
-    async def _preferred_rows(self, now, rows):
+    async def _preferred_rows(self, now, rows, override):
         """Query around a distant preference only when the rolling feed falls short."""
         scheduled = preferred_time(
-            now, self.preferred_train, self.commute_start, self.commute_end
+            now, override or self.preferred_train, self.commute_start, self.commute_end
         )
         if (scheduled is None or scheduled <= now
-                or WEEKDAYS[scheduled.weekday()] not in self.preferred_days):
+                or (not override and WEEKDAYS[scheduled.weekday()] not in self.preferred_days)):
             return rows
         minute = scheduled.strftime("%Y-%m-%d %H:%M")
         if any(str(row["departure_datetime"])[:16] == minute for row in rows):
             return rows
-        if not parsers.in_commute_window(
+        if not override and not parsers.in_commute_window(
             self.commute_start[:5], self.commute_end[:5], now.time().replace(second=0, microsecond=0)
         ):
             # A short rolling feed before the window cannot prove a missing train.
             return None
-        # The planner may omit departures exactly at the query time.
-        anchor = scheduled - timedelta(minutes=1)
+        # Include trains moved earlier as well as later. Request additional
+        # itineraries because the journey planner can return transfer variants.
+        anchor = scheduled - timedelta(minutes=31)
         raw = await self._get(
             f"Schedule/Journey/{anchor:%Y%m%d}/{self.from_stop_code}"
-            f"/{self.to_stop_code}/{anchor:%H%M}/24"
+            f"/{self.to_stop_code}/{anchor:%H%M}/40"
         )
         if not isinstance(raw, dict) or "SchJourneys" not in raw:
             raise UpdateFailed("Preferred schedule unavailable")
@@ -229,12 +231,15 @@ class DepartureCoordinator(_GoTransitBase):
                     and str((raw.get("Metadata") or {}).get("ErrorCode", 200)) == "200"):
                 direct = parsers.parse_journey(raw, direct_line=self.line_code)
                 result["direct_trains"] = direct[: self.max_departures]
-                if self.preferred_train:
+                result["later_trains"] = direct[self.max_departures:]
+                override = self.daily.today(now).get("train") if self.daily else None
+                if self.preferred_train or override:
+                    result["lookup_train"] = override or self.preferred_train
                     try:
-                        preferred_rows = await self._preferred_rows(now, direct)
+                        preferred_rows = await self._preferred_rows(now, direct, override)
                         if preferred_rows is None:
                             result["preferred_pending"] = True
-                        else:
+                        elif preferred_rows is not direct:
                             result["preferred_rows"] = preferred_rows
                     except Exception as err:  # A preference must never drop Smart Commute.
                         result["preferred_unavailable"] = True
@@ -247,7 +252,7 @@ class DepartureCoordinator(_GoTransitBase):
             _LOGGER.warning("Journey unexpected error (%s)", type(err).__name__)
 
         # Exceptions / cancellation
-        checked_rows = result.get("direct_trains", []) + result.get("preferred_rows", [])
+        checked_rows = route_rows(result)
         if result["next_departure"] or checked_rows:
             trip_number = (result["next_departure"] or {}).get("trip_number")
             try:

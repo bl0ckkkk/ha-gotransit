@@ -26,7 +26,7 @@ from .const import (
     WEEKDAYS,
 )
 from .health import health_report
-from .preferred import plan_preferred, preferred_time
+from .preferred import plan_preferred, preferred_time, route_rows
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -113,24 +113,47 @@ def setup_commute(hass, entry, departures, feeds=None):
                 return "limited"
             return "live" if choice.best.has_prediction else "scheduled"
 
+        daily = departures.daily.today(now) if departures.daily else {}
+        skip = bool(daily.get("skip"))
+        override = daily.get("train", "")
+        active = active and not skip
         scheduled = preferred_time(
-            now, settings["preferred_train"], departures.commute_start, departures.commute_end
+            now, override or settings["preferred_train"], departures.commute_start, departures.commute_end
         )
-        preferred = plan_preferred(data, now, scheduled, settings["preferred_days"], travel)
+        preferred = plan_preferred(
+            data, now, scheduled, WEEKDAYS if override else settings["preferred_days"], travel
+        )
+        today_times = set()
+        for row in route_rows(data):
+            start = parsers._parse_api_time(row.get("departure_datetime"))
+            number = str(row.get("trip_number") or "").strip()
+            if not start or start.date() != now.date() or start.time() <= now.time() or not number:
+                continue
+            update = data.get("boarding_updates", {}).get((number, start.date()), {})
+            if number not in data.get("excluded_trips", ()) and not update.get("cancelled"):
+                today_times.add(start.strftime("%H:%M"))
         # Active days follow the departure date, including overnight routes.
         preferred_window, _ = commute_window(
             now, {**settings, "commute_days": WEEKDAYS, "arrive_by": ""},
             workday.state if workday else None,
             departures.commute_start, departures.commute_end,
         )
-        preferred_active = preferred_window and preferred.status not in (
-            "disabled", "off_day", "pending", "paused", "unavailable"
+        # A deliberate one-day selection can be later than the regular window.
+        preferred_active = (
+            not skip
+            and (bool(override) or preferred_window)
+            and preferred.status not in ("disabled", "off_day", "pending", "paused", "unavailable")
         )
-        use_preferred = bool(scheduled and settings["preferred_reminders"])
+        use_preferred = bool(override or (scheduled and settings["preferred_reminders"]))
         preferred_plan = preferred.reminder(now, target)
         reminder = preferred_plan if use_preferred else plan
         confidence = confidence_for(plan)
         reminder_confidence = confidence_for(reminder) if use_preferred else confidence
+        reminders_active = bool(
+            (preferred_active if use_preferred else active)
+            and reminder.best and reminder_confidence != "stale"
+        )
+        lead = int(settings["advance_minutes"])
         summary_args = (departures.from_stop_name, departures.to_stop_name, now.date())
         summary = plan.summary(*summary_args)
         alert = bool(
@@ -156,21 +179,21 @@ def setup_commute(hass, entry, departures, feeds=None):
             "to_stop": departures.to_stop_name,
             "commute_active": active,
             "confidence": confidence,
+            "skip_today": skip,
+            "override": override,
+            "today_times": sorted(today_times),
             "preferred": preferred,
             "preferred_alerts": alert,
             "preferred_catchable": bool(preferred_plan.best),
             "reminder": reminder,
-            "reminder_source": "preferred" if use_preferred else "smart_commute",
+            "reminder_source": "override" if override else "preferred" if use_preferred else "smart_commute",
             "reminder_confidence": reminder_confidence,
             "reminder_summary": reminder.summary(*summary_args) if use_preferred else summary,
             "api_health": health,
             "feed_status": report,
-            "leave_now": bool(
-                (preferred_active if use_preferred else active)
-                and reminder.best
-                and reminder.minutes_until_leave <= 1
-                and reminder_confidence != "stale"
-            ),
+            "leave_now": reminders_active and reminder.minutes_until_leave <= 1,
+            "advance_minutes": lead,
+            "advance_reminder": reminders_active and 1 < reminder.minutes_until_leave <= lead,
             "summary": summary,
             "travel": travel,
             "exceptions_checked": "excluded_trips" in data,

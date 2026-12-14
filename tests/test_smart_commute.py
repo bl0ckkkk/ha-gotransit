@@ -38,12 +38,29 @@ def route(monkeypatch):
 
         def __init__(self, *args, **kwargs):
             self.update_interval = kwargs.get("update_interval")
+            self.refresh = kwargs.get("update_method")
+
+        async def async_refresh(self):
+            self.async_set_updated_data(await self.refresh())
 
         def async_set_updated_data(self, data):
             self.data = data
 
         def async_add_listener(self, fn):
             return register("schedule", fn)
+
+    class Store:
+        def __init__(self, hass, version, key):
+            self.storage, self.key = hass.storage, key
+
+        async def async_save(self, values):
+            self.storage[self.key] = deepcopy(values)
+
+        async def async_load(self):
+            return deepcopy(self.storage.get(self.key))
+
+        async def async_remove(self):
+            self.storage.pop(self.key, None)
 
     class Entity:
         available = True
@@ -67,6 +84,10 @@ def route(monkeypatch):
     )
     stub("homeassistant.components.binary_sensor", BinarySensorEntity=object)
     stub("homeassistant.components.event", EventEntity=object)
+    stub("homeassistant.components.switch", SwitchEntity=object)
+    stub("homeassistant.components.select", SelectEntity=object)
+    stub("homeassistant.exceptions", HomeAssistantError=ValueError)
+    stub("homeassistant.helpers.storage", Store=Store)
     stub("homeassistant.config_entries", ConfigEntry=object)
     stub("homeassistant.core", HomeAssistant=object, callback=lambda func: func)
     stub(
@@ -100,6 +121,9 @@ def route(monkeypatch):
         "coordinator",
         "smart_commute",
         "preferred",
+        "daily",
+        "select",
+        "switch",
         "sensor",
         "binary_sensor",
         "event",
@@ -306,7 +330,7 @@ def test_entities_follow_options_traffic_and_clock_without_polling(route):
     for platform in (route.sensor, route.binary_sensor):
         asyncio.run(platform.async_setup_entry(hass, entry, entities.extend))
     sensors = {entity._attr_unique_id: entity for entity in entities}
-    assert len(sensors) == 27
+    assert len(sensors) == 28
     assert sensors["am_preferred_train_status"].native_value == "disabled"
     assert not sensors["am_preferred_train"].available
     assert "synthetic-test-only" not in repr(commute.data)
@@ -714,13 +738,13 @@ def test_focused_lookup_beyond_cap_preserves_smart_list_and_checks_stops(route):
             return fx.NEXT_SERVICE_NORMAL
         if path.startswith("ServiceUpdate/"):
             return {"Trip": {"TripNumber": "1236", "Stop": {"Code": "UN", "IsStopping": False}}}
-        if "/0741/" in path:
+        if "/0711/" in path:
             return fx.JOURNEY_ALL
         return short
 
     coord._get = fetch
     coord.data = asyncio.run(coord._async_update_data())
-    assert paths[2] == "Schedule/Journey/20260621/BU/UN/0741/24"
+    assert paths[2] == "Schedule/Journey/20260621/BU/UN/0711/40"
     assert len(coord.data["direct_trains"]) == len(coord.data["departures"]) == 1
     assert len(coord.data["preferred_rows"]) == 2
     snapshot, _, sensor = preferred_route(route, coord)
@@ -742,7 +766,7 @@ def test_wait_for_window_and_isolate_focused_schedule_failure(route, caplog):
 
     async def fetch(path):
         paths.append(path)
-        if "/0929/" in path:
+        if "/0859/" in path:
             raise RuntimeError("synthetic-secret")
         return await original_fetch(path)
 
@@ -775,3 +799,135 @@ def test_missed_departure_does_not_trigger_another_leave_alert(route):
     assert sensor("preferred_train_status").native_value == "missed"
     assert not leave.is_on
     assert sensor("preferred_backup_train").native_value == NOW.replace(hour=7, minute=42)
+
+
+async def controls(route, coord, **options):
+    entry = SimpleNamespace(entry_id="morning", title="Morning")
+    hass = SimpleNamespace(storage={}, data={"go_transit": {}})
+    coord.daily = route.daily.DailyChoices(hass, entry.entry_id)
+    await coord.daily.async_load()
+    snapshot, leave, sensor = preferred_route(route, coord, **options)
+    hass.data["go_transit"][entry.entry_id] = {"commute": snapshot, "departures": coord}
+    entities = []
+    for platform in (route.select, route.switch):
+        await platform.async_setup_entry(hass, entry, entities.extend)
+    return hass, snapshot, leave, sensor, *entities
+
+
+def test_daily_choices_recompute_immediately_survive_restart_and_expire(route):
+    coord = poll(route, fx.EXCEPTIONS_NONE)
+
+    async def scenario():
+        hass, snapshot, leave, sensor, picker, skip = await controls(route, coord, advance_minutes="15")
+        assert picker.options == ["Usual schedule", "07:12", "07:42"]
+        assert not skip.is_on and not leave.is_on
+        await picker.async_select_option("07:12")
+        assert leave.is_on and leave.extra_state_attributes["source"] == "override"
+        assert sensor("preferred_train").native_value.minute == 12
+        await skip.async_turn_on()
+        assert skip.is_on and not leave.is_on and not snapshot.data["commute_active"]
+        assert not snapshot.data["preferred_alerts"] and not snapshot.data["advance_reminder"]
+        assert snapshot.data["plan"].best.number == "1234"
+        assert picker.current_option == "07:12"
+        other = route.daily.DailyChoices(hass, "evening")
+        await other.async_load()
+        assert other.today(NOW) == {}
+        restarted = route.daily.DailyChoices(hass, "morning")
+        await restarted.async_load()
+        assert restarted.today(NOW) == {"date": "2026-06-21", "train": "07:12", "skip": True}
+        assert restarted.today(NOW.replace(day=22)) == {}
+        await skip.async_turn_off()
+        assert leave.is_on
+        await picker.async_select_option("Usual schedule")
+        assert not leave.is_on and leave.extra_state_attributes["source"] == "preferred"
+        await picker.async_select_option("07:12")
+        await skip.async_turn_on()
+        route.clock.now = NOW.replace(day=22, hour=0, minute=0)
+        route.listeners["clock"]()
+        assert not skip.is_on and picker.current_option == "Usual schedule"
+        assert snapshot.data["preferred"].scheduled == route.clock.now.replace(hour=7, minute=42)
+
+    asyncio.run(scenario())
+
+
+def test_daily_train_beyond_window_honours_skip_and_filters_cancellations(route):
+    coord = poll(route, fx.EXCEPTIONS_NONE)
+    coord.commute_end = "06:00"
+    coord.data["excluded_trips"] = {"1236"}
+
+    async def scenario():
+        _, _, leave, _, picker, skip = await controls(route, coord, preferred_reminders=False)
+        assert not leave.is_on
+        assert picker.options == ["Usual schedule", "07:12"]
+        with pytest.raises(ValueError):
+            await picker.async_select_option("07:42")
+        await picker.async_select_option("07:12")
+        assert leave.is_on and leave.extra_state_attributes["trip_number"] == "1234"
+        await skip.async_turn_on()
+        assert not leave.is_on
+        coord.data["excluded_trips"].add("1234")
+        route.listeners["schedule"]()
+        await skip.async_turn_off()
+        assert not leave.is_on
+        assert picker.current_option == "07:12"
+        await picker.async_select_option("Usual schedule")
+        assert picker.options == ["Usual schedule"]
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("lead", [0, 10, 15, 30])
+def test_advance_window_tracks_traffic_and_never_overlaps_leave_now(route, lead):
+    coord = poll(route, fx.EXCEPTIONS_NONE)
+    snapshot, leave, _ = preferred_route(
+        route, coord, advance_minutes=str(lead), travel_time_fixed=40
+    )
+    advance = route.binary_sensor.GoTransitAdvanceSensor(
+        snapshot, "Line", SimpleNamespace(entry_id="am", title="am")
+    )
+    for remaining in [31, 30, 15, 10, 2, 1, 0]:
+        route.clock.now = NOW.replace(hour=7, minute=0) - timedelta(minutes=remaining)
+        coord.data["updated_at"] = route.clock.now.isoformat()
+        route.listeners["clock"]()
+        assert advance.is_on == (1 < remaining <= lead)
+        assert leave.is_on == (remaining <= 1)
+        assert advance.extra_state_attributes["trip_number"] == "1236"
+        assert advance.extra_state_attributes["minutes_until_leave"] == remaining
+
+
+def test_skip_silences_smart_and_advance_without_disabling_data(route):
+    coord = poll(route, fx.EXCEPTIONS_NONE)
+
+    async def scenario():
+        _, snap, _, _, _, skip = await controls(
+            route, coord, preferred_train="", advance_minutes="15", travel_time_fixed=26
+        )
+        assert snap.data["advance_reminder"] and snap.data["commute_active"]
+        await skip.async_turn_on()
+        assert not snap.data["advance_reminder"] and not snap.data["commute_active"]
+        assert snap.data["plan"].best
+        await skip.async_turn_off()
+        assert snap.data["advance_reminder"]
+        route.clock.now += timedelta(minutes=5)
+        route.listeners["clock"]()
+        assert not snap.data["advance_reminder"]
+
+    asyncio.run(scenario())
+
+
+def test_schedule_change_suggests_nearest_reachable_service_without_saving(route):
+    coord = poll(route, fx.EXCEPTIONS_NONE)
+    snapshot, leave, sensor = preferred_route(route, coord, preferred_train="07:19")
+    status = sensor("preferred_train_status")
+    assert status.native_value == "no_match" and not leave.is_on
+    assert status.extra_state_attributes["suggested_departure"].startswith("2026-06-21T07:12")
+    assert snapshot.data["preferred"].scheduled == NOW.replace(hour=7, minute=19)
+    coord.data["excluded_trips"] = {"1234"}
+    route.listeners["schedule"]()
+    assert status.extra_state_attributes["suggested_departure"].startswith("2026-06-21T07:42")
+    coord.data["direct_trains"][1]["departure_datetime"] = "2026-06-21 07:52:00"
+    route.listeners["schedule"]()
+    assert not status.extra_state_attributes["suggested_departure"]
+    coord.data["direct_trains"][1]["departure_datetime"] = "2026-06-21 07:19:00"
+    route.listeners["schedule"]()
+    assert status.native_value == "scheduled" and not status.extra_state_attributes["suggested_departure"]

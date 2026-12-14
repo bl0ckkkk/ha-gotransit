@@ -34,6 +34,7 @@ class Preferred:
     backup: Train | None = None
     platform: str | None = None
     delay_minutes: int | None = None
+    suggestion: Train | None = None
 
     def reminder(self, now, target):
         """Never substitute a different trip for a preferred reminder."""
@@ -47,6 +48,15 @@ class Preferred:
         )
 
 
+def route_rows(data):
+    """Combine both schedule windows by departure, favouring the focused query."""
+    rolling = data.get("direct_trains", []) + data.get("later_trains", [])
+    focused = data.get("preferred_rows", [])
+    if not focused:
+        return rolling
+    return list({row.get("departure_datetime"): row for row in [*rolling, *focused]}.values())
+
+
 def plan_preferred(data, now, scheduled, days, travel):
     """Match the scheduled minute first. Only then join today's live trip data."""
     if scheduled is None:
@@ -55,12 +65,14 @@ def plan_preferred(data, now, scheduled, days, travel):
         return Preferred("off_day", scheduled)
     if data.get("service_paused"):
         return Preferred("paused", scheduled)
-    if "direct_trains" not in data or data.get("preferred_unavailable"):
+    if "direct_trains" not in data:
         return Preferred("unavailable", scheduled)
-    if data.get("preferred_pending") and now < scheduled:
-        return Preferred("pending", scheduled)
-    rows = data.get("preferred_rows", data["direct_trains"])
-    train = backup = None
+    clock = scheduled.strftime("%H:%M")
+    current_lookup = data.get("lookup_train", clock) == clock
+    if current_lookup and data.get("preferred_unavailable"):
+        return Preferred("unavailable", scheduled)
+    rows = route_rows(data)
+    train = backup = suggestion = None
     cancelled = False
     for trip, excluded in scheduled_trains(
         rows, data, now, travel["travel_minutes"], travel["parking_minutes"],
@@ -68,13 +80,22 @@ def plan_preferred(data, now, scheduled, days, travel):
     ):
         if trip.scheduled.replace(second=0, microsecond=0) == scheduled:
             train, cancelled = trip, excluded
-        elif (not excluded and trip.scheduled > scheduled and trip.leave_by >= now
-              and trip.departure > now and (not backup or trip.departure < backup.departure)):
-            backup = trip
+        elif not excluded and trip.leave_by >= now and trip.departure > now:
+            if trip.scheduled > scheduled and (not backup or trip.departure < backup.departure):
+                backup = trip
+            # A nearby train is only a suggestion. A one-day change to the
+            # schedule is not evidence that a recurring preference should move.
+            distance = abs(trip.scheduled - scheduled)
+            if (trip.scheduled.date() == scheduled.date() and distance <= timedelta(minutes=30)
+                    and (not suggestion or distance < abs(suggestion.scheduled - scheduled))):
+                suggestion = trip
 
     if not train:
-        status = "missed" if now >= scheduled else "no_match"
-        return Preferred(status, scheduled, backup=backup)
+        if now >= scheduled:
+            return Preferred("missed", scheduled, backup=backup)
+        if data.get("preferred_pending") or not current_lookup:
+            return Preferred("pending", scheduled)
+        return Preferred("no_match", scheduled, backup=backup, suggestion=suggestion)
 
     update = data.get("boarding_updates", {}).get((train.number, scheduled.date()), {})
     delay = update.get("delay_minutes")

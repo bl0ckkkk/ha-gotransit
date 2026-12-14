@@ -56,7 +56,11 @@ actions:
       {% else %}is {{ trip.delay_minutes | abs }} min {{ 'late' if trip.status == 'delayed' else 'early' }}.
       Leave by {{ clock(trip.leave_by) }}.
       {% endif %}
-      {% if trip.get('backup') %}
+      {% if trip.get('suggested_departure') %}
+      Closest option {{ clock(trip.suggested_departure) }}.
+      Leave by {{ clock(trip.suggested_leave_by) }}.
+      {% if not trip.get('override_today') %}Save the suggested time in route options to change your routine.{% endif %}
+      {% elif trip.get('backup') %}
       Backup {{ clock(trip.backup.departure) }} (#{{ trip.backup.trip_number }}).
       Leave by {{ clock(trip.backup.leave_by) }}.
       {% else %}Check GO for alternatives.{% endif %}

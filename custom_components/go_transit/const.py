@@ -30,6 +30,7 @@ PREFERRED_DEFAULTS = {
     "preferred_days": list(WEEKDAYS),
     "preferred_reminders": False,
     "preferred_disruptions": False,
+    "advance_minutes": "0",
 }
 CONF_SERVICE_START = "service_start"
 CONF_SERVICE_END = "service_end"
@@ -37,7 +38,7 @@ CONF_SERVICE_END = "service_end"
 BASE_URL = "https://api.openmetrolinx.com/OpenDataAPI/api/V1"
 
 # Platforms this integration sets up
-PLATFORMS = ["sensor", "binary_sensor", "device_tracker", "event"]
+PLATFORMS = ["sensor", "binary_sensor", "device_tracker", "event", "switch", "select"]
 
 # Poll intervals (seconds)
 INTERVAL_DEPARTURES = 120        # next departure + schedule

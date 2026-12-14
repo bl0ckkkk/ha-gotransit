@@ -224,9 +224,20 @@ def test_options_round_trip_and_picker_outage(integration, caplog, monkeypatch):
     def submit(values=None):
         return asyncio.run(options.async_step_init(values))
 
-    picker = submit()["data_schema"]["preferred_train"]
+    entry.entry_id = "example"
+    snapshot = SimpleNamespace(data={"override": "", "preferred": SimpleNamespace(suggestion=None)})
+    options.hass = SimpleNamespace(data={"go_transit": {"example": {"commute": snapshot}}})
+    schema = submit()["data_schema"]
+    picker = schema["preferred_train"]
+    assert [opt["value"] for opt in schema["advance_minutes"]["options"]] == ["0", "10", "15", "30"]
     assert picker["custom_value"] and picker["mode"] == "dropdown"
     assert [opt["value"] for opt in picker["options"]] == ["off", "07:12"]
+    snapshot.data["preferred"].suggestion = SimpleNamespace(scheduled=datetime(2026, 6, 21, 7, 16))
+    assert submit()["data_schema"]["preferred_train"]["options"][-1] == {
+        "value": "07:16", "label": "07:16 (suggested)"
+    }
+    assert entry.options["preferred_train"] == "07:12"
+    assert submit({"preferred_train": "07:16"})["data"]["preferred_train"] == "07:16"
     for invalid in ["24:00", "17:60", "08:30:00", "4:30 PM"]:
         assert submit({"preferred_train": invalid})["errors"] == {
             "preferred_train": "invalid_train_time"
