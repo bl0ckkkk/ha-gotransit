@@ -13,10 +13,13 @@ A HACS-compatible custom integration that brings live GO Transit data into Home 
 
 ## What it does
 
-Once installed, the integration creates a **device per monitored route** in Home Assistant, each with 25 sensors, two binary sensors, a platform event and a live train tracker:
+Once installed, the integration creates a **device per monitored route** in Home Assistant, each with 25 sensors, three binary sensors, a switch, a train selector, a platform event and a live train tracker.
 
 | Sensor | What it shows |
 |--------|--------------|
+| **Skip Today** (switch) | Mute commute notifications for this route until midnight |
+| **Today’s Train** (select) | Use a different departure for today only |
+| **Advance Reminder** (binary) | On when the selected leave deadline is within the configured lead time, until the last minute |
 | **Preferred Train** | Scheduled departure of your usual direct train on an active day |
 | **Preferred Train Status** | Service status, with predicted departure, catchability and backup details in attributes |
 | **Preferred Train Platform** | Actual boarding platform once GO posts it for that trip |
@@ -58,10 +61,20 @@ Set a usual departure separately for each direction. For example, you can plan a
 1. Open **Settings → Devices & services → GO Transit** and select **Configure** for the morning route. Save a commute window that covers when you leave and when the train departs.
 2. Choose **Preferred train** from the suggested direct departures or type the scheduled time in 24-hour format, such as `07:42`. Suggestions sample the saved route from the start of its commute window on an enabled weekday and weekend day where available. The list can be incomplete. You can enter a time even when GO is offline.
 3. Select **Days for your preferred train**. These start with your existing commute days. Turn on **Use this train for Leave Now reminders** to have the existing Leave Now automation follow your usual train. This uses the preferred days, the commute window and the optional Workday sensor. On other days or when the train is unreachable, Leave Now stays off. Selecting **No preference** restores the usual Smart Commute reminders.
-4. For phone alerts, turn on **Enable preferred train disruption alerts** and create an automation from [Preferred train disruption](blueprints/automation/go_transit/preferred_disruption.yaml). Choose **Preferred Train Status** and your Companion app phone. For local installation, copy the YAML to `config/blueprints/automation/go_transit/` and reload automations. The two reminder settings are independent and default to off.
+4. For phone alerts, turn on **Enable preferred train disruption alerts** and create an automation from [Preferred train disruption](blueprints/automation/go_transit/preferred_disruption.yaml). Choose **Preferred Train Status** and your Companion app phone. For local installation, copy the YAML to `config/blueprints/automation/go_transit/` and reload automations. Reminder settings are independent and default to off. See [Automation blueprints](#automation-blueprints) for direct imports.
 5. Repeat for the return route with its own commute window, departure and days.
 
-**Smart Commute**, **Leave By**, **Arrive By** and **Backup Train** keep their existing meanings. The **Leave Now** attributes describe the selected reminder and identify its `source` as `preferred` or `smart_commute`. A later predicted departure never extends your leave deadline. A change to your travel time can move it earlier.
+**Smart Commute**, **Leave By**, **Arrive By** and **Backup Train** keep their existing meanings. The **Leave Now** attributes describe the selected reminder and identify its `source` as `preferred`, `override` or `smart_commute`. A later predicted departure never extends your leave deadline. A change to your travel time can move it earlier.
+
+### Change just one day
+
+On the GO Transit device, switch on **Skip Today** to silence leave, advance, arrival target, disruption and platform notifications for that direction. Switch it off to resume. The live sensors continue updating. API Health notifications remain independent.
+
+Working late? Choose a later departure in **Today’s Train**. The list uses upcoming direct trains in today's available results and excludes known cancellations and skipped stops. A deliberate selection takes priority for leave reminders even outside the usual hours, selected weekdays or Workday schedule. Service hours and **Skip Today** still apply. Choose **Usual schedule** to undo it. Both controls survive a restart and reset at local midnight.
+
+### Get a head start
+
+Set **Advance reminder before leaving** to 10, 15 or 30 minutes in route options. Import the Advance Reminder blueprint and choose the corresponding binary sensor and your phone. The automation uses the current leave deadline, including changes to traffic, parking, walking and boarding time. If traffic moves you inside the reminder window, the message shows the remaining minutes. The last minute belongs to Leave Now. The advance blueprint suppresses repeats for 30 minutes.
 
 ### What happens when plans change
 
@@ -69,6 +82,7 @@ Matching uses the scheduled local minute for that route and date. Trip numbers c
 
 - **Preferred Train Status** reports `scheduled`, `on_time`, `early`, `delayed`, `cancelled` (including skipped stops), `no_match` or `missed`. A missed departure means its time has passed. Home Assistant cannot determine whether you boarded. Check the `catchable` attribute to see whether you can still leave now.
 - `disabled`, `off_day`, `pending` (outside the lookup window), `paused` and `unavailable` suppress preferred alerts. Service hours still apply. Overnight routes use the local weekday of the scheduled departure.
+- If the scheduled departure disappears, **Preferred Train Status** exposes the nearest reachable direct train within 30 minutes on either side of your usual time, when available. Check `suggested_departure` and `suggested_leave_by`. A missing trip can be temporary. Choose the time marked **(suggested)** under **Preferred train** and save to make the change permanent, or use **Today’s Train** just once.
 - The disruption blueprint reports timing changes, cancellations, a missing scheduled departure or a newly shortened deadline that you can no longer meet. It includes the next reachable backup when available. Simply reaching the usual leave deadline does not trigger a disruption warning.
 
 ## Smart Commute
@@ -103,10 +117,12 @@ Leave Now turns on from one minute before the deadline through the deadline. Rem
 
 ### Automation blueprints
 
-The four blueprints below require v1.2 or later. Select **Import**, review the automation, then choose the indicated route entity and a phone registered with the Home Assistant Companion app. Create one automation per route and phone. The links point to the tested YAML revision. You can also copy the linked entity's file URL into **Settings → Automations & scenes → Blueprints → Import Blueprint**.
+Advance Reminder and Preferred Train Status require v1.3 or later. The remaining four blueprints work with v1.2 and later. Select **Import**, review the automation, then choose the indicated route entity and a phone registered with the Home Assistant Companion app. Create one automation per route and phone. The links point to the tested YAML revision. You can also copy the linked entity's file URL into **Settings → Automations & scenes → Blueprints → Import Blueprint**.
 
 | Route entity and YAML | Phone notification | Install |
 |---|---|---|
+| [Advance Reminder](https://github.com/bl0ckkkk/ha-gotransit/blob/cc33bb4bc3cc3c7fdf8464856d0d370f4e34ce59/blueprints/automation/go_transit/advance_reminder.yaml) | A heads-up before the leave deadline. Select a lead time in route options. | [Import](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Fbl0ckkkk%2Fha-gotransit%2Fblob%2Fcc33bb4bc3cc3c7fdf8464856d0d370f4e34ce59%2Fblueprints%2Fautomation%2Fgo_transit%2Fadvance_reminder.yaml) |
+| [Preferred Train Status](https://github.com/bl0ckkkk/ha-gotransit/blob/cc33bb4bc3cc3c7fdf8464856d0d370f4e34ce59/blueprints/automation/go_transit/preferred_disruption.yaml) | A disruption warning and an alternative when available. Enable preferred train disruption alerts in route options. | [Import](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Fbl0ckkkk%2Fha-gotransit%2Fblob%2Fcc33bb4bc3cc3c7fdf8464856d0d370f4e34ce59%2Fblueprints%2Fautomation%2Fgo_transit%2Fpreferred_disruption.yaml) |
 | [Leave Now](https://github.com/bl0ckkkk/ha-gotransit/blob/c7967e1427b4b81a6a4bd817aec113b4c87b5acc/blueprints/automation/go_transit/leave_now.yaml) | Reminds you in the last minute and includes the next backup when available. Waits two hours before another reminder. | [Import](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Fbl0ckkkk%2Fha-gotransit%2Fblob%2Fc7967e1427b4b81a6a4bd817aec113b4c87b5acc%2Fblueprints%2Fautomation%2Fgo_transit%2Fleave_now.yaml) |
 | [Smart Commute](https://github.com/bl0ckkkk/ha-gotransit/blob/c7967e1427b4b81a6a4bd817aec113b4c87b5acc/blueprints/automation/go_transit/arrive_by.yaml) | Warns when the target becomes unreachable in the current results. Waits one hour before another warning. | [Import](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Fbl0ckkkk%2Fha-gotransit%2Fblob%2Fc7967e1427b4b81a6a4bd817aec113b4c87b5acc%2Fblueprints%2Fautomation%2Fgo_transit%2Farrive_by.yaml) |
 | [Platform Update](https://github.com/bl0ckkkk/ha-gotransit/blob/c7967e1427b4b81a6a4bd817aec113b4c87b5acc/blueprints/automation/go_transit/platform_update.yaml) | Announces platform confirmation and changes for the next departure. | [Import](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2Fbl0ckkkk%2Fha-gotransit%2Fblob%2Fc7967e1427b4b81a6a4bd817aec113b4c87b5acc%2Fblueprints%2Fautomation%2Fgo_transit%2Fplatform_update.yaml) |
@@ -183,7 +199,7 @@ The integration uses five independent coordinators, each with a different pollin
 
 **Estimated daily API calls (1 route, 5hr commute window): ~1,644** — well within the undocumented Metrolinx limits.
 
-Opening route options requests up to two timetable samples. A configured preferred train can add one timetable request per departure poll during its active commute window when the rolling timetable omits it. This lookup leaves the Smart Commute departure limit unchanged.
+Opening route options requests up to two timetable samples. A configured preferred train can add one timetable request per departure poll during its active commute window when the rolling timetable omits it. A one-day train selection can also request a lookup outside that window. This lookup leaves the Smart Commute departure limit unchanged.
 
 The commute window and service hours are configurable at setup and can be changed anytime via the integration's ⚙️ Options menu.
 
@@ -236,6 +252,7 @@ Enter your OpenMetrolinx API key. The integration will immediately call the GO A
 | **Days for your preferred train** | Options only | Local days to look for your usual departure |
 | **Use this train for Leave Now reminders** | Options only | Route Leave Now to the preferred departure, default off |
 | **Enable preferred train disruption alerts** | Options only | Allow the preferred disruption blueprint to notify you, default off |
+| **Advance reminder before leaving** | Options only | Off by default, or 10, 15 or 30 minutes |
 | **Workday sensor** | Optional | A binary sensor that must be on for reminders |
 | **Service hours start** | ❌ | HH:MM — departure/consist/guarantee coordinators pause before this. Default `05:00` |
 | **Service hours end** | ❌ | HH:MM — same coordinators pause after this. Default `01:30` (overnight window) |
